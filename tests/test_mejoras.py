@@ -200,5 +200,41 @@ class GoogleCalendarTest(unittest.TestCase):
             self.assertIs(info.target_calendar(), icloud)
 
 
+
+class SpeechModelPrecisionTest(unittest.TestCase):
+    """On a CPU without VNNI the int8 Parakeet wrote nonsense, so every order fell back to Vosk's small model."""
+
+    def model(self, features, precision="auto"):
+        from sereno.voz import transcripcion
+        with mock.patch.object(transcripcion.threading, "Thread"), \
+                mock.patch("numpy._core._multiarray_umath.__cpu_features__", features, create=True):
+            return transcripcion.Parakeet("models/parakeet", precision=precision)
+
+    def test_full_precision_without_vnni(self):
+        self.assertEqual(self.model({"AVX2": True, "AVX512VNNI": False}).precision, "fp32")
+
+    def test_int8_with_vnni(self):
+        self.assertEqual(self.model({"AVX2": True, "AVX512VNNI": True}).precision, "int8")
+
+    def test_the_config_can_force_either(self):
+        self.assertEqual(self.model({"AVX512VNNI": True}, "fp32").precision, "fp32")
+        self.assertEqual(self.model({"AVX512VNNI": False}, "int8").precision, "int8")
+
+    def test_each_precision_loads_from_its_own_folder(self):
+        from sereno.voz import transcripcion
+        loaded = {}
+        fake = mock.Mock()
+        fake.load_model = lambda name, folder, quantization=None, sess_options=None: loaded.update(
+            folder=folder, quantization=quantization) or "modelo"
+        with mock.patch.dict(sys.modules, {"onnx_asr": fake, "onnxruntime": mock.Mock()}), \
+                mock.patch.object(transcripcion.threading, "Thread"):
+            p = transcripcion.Parakeet("models/parakeet", precision="fp32")
+            p._load("models/parakeet", 4)
+            self.assertEqual(loaded, {"folder": "models/parakeet-fp32", "quantization": None})
+            p = transcripcion.Parakeet("models/parakeet", precision="int8")
+            p._load("models/parakeet", 4)
+            self.assertEqual(loaded, {"folder": "models/parakeet", "quantization": "int8"})
+
+
 if __name__ == "__main__":
     unittest.main()

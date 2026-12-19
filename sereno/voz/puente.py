@@ -182,8 +182,12 @@ class Voice:
         from sereno.voz import escucha
         from sereno.voz import transcripcion
         from sereno.voz import habla
-        self.stt = transcripcion.Parakeet(os.path.join(rutas.ROOT, "models", "parakeet"))
-        self.names = nombres.Names(os.path.join(rutas.DATA, "nombres.json"))
+        self.stt = transcripcion.Parakeet(os.path.join(rutas.ROOT, "models", "parakeet"),
+                                          precision=app.CONFIG.get("stt_precision", "auto"))
+        # What each precision mishears is learnt apart: names learnt from an int8 model that wrote nonsense on this
+        # CPU ("Rocket League" as "ross at least") would otherwise rename what the good model hears right.
+        self.names = nombres.Names(os.path.join(
+            rutas.DATA, "nombres.json" if self.stt.precision == "int8" else "nombres-fp32.json"))
         self.listener = escucha.Listener(
             os.path.join(rutas.ROOT, "models", "vosk-model-small-es-0.42"), self._wake, self._command, self._idle,
             wake_word=app.CONFIG.get("wake_word", "jarvis"),
@@ -279,7 +283,8 @@ class Voice:
         try:
             if self.stt.model:
                 return self.names.correct(self.stt(pcm))
-            if self.stt.status.startswith("no disponible") and not self.whisper:
+            # Whisper stands in when Parakeet cannot load, and also while its model downloads the first time.
+            if self.stt.status.startswith(("no disponible", "descargando")) and not self.whisper:
                 from sereno.voz import transcripcion
                 self.whisper = transcripcion.Whisper(os.path.join(rutas.ROOT, "models", "whisper"))
             return self.names.correct(self.whisper(pcm, self._prompt())) if self.whisper else ""

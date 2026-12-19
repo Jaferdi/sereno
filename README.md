@@ -118,7 +118,7 @@ Si prefieres hacerlo paso a paso:
    | --- | --- | --- |
    | `models/vosk-model-small-es-0.42/` | Detecta la palabra de activación | [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models), descomprimido |
    | `models/kokoro/` | La voz: `kokoro-v1.0.int8.onnx` (o `kokoro-v1.0.onnx`, que ocupa ~400 MB más de RAM) y `voices-v1.0.bin` | [kokoro-onnx, releases](https://github.com/thewh1teagle/kokoro-onnx/releases) |
-   | `models/parakeet/` | Transcripción (Parakeet TDT 0.6B v3, ~670 MB) | Se descarga sola la primera vez |
+   | `models/parakeet/` o `models/parakeet-fp32/` | Transcripción (Parakeet TDT 0.6B v3). La versión comprimida (~670 MB) solo en procesadores con VNNI (Ryzen 7000 o posterior, Intel de 11.ª generación o posterior); en el resto, la de precisión completa (~2,5 GB), porque la comprimida transcribe mal en ellos | Se descarga sola la primera vez, la que toque |
    | `models/whisper/` | Transcripción de respaldo (faster-whisper small), solo si Parakeet no carga | Se descarga sola si hace falta |
 
 4. **Crea tu configuración:** copia `panel-config.example.json` como `panel-config.json` y cambia como mínimo:
@@ -131,6 +131,7 @@ Si prefieres hacerlo paso a paso:
    | `local_model` | Otro modelo de LM Studio, si no quieres `nemotron-3.5-bolt-e4b-artemis` |
    | `wake_word` | La palabra para llamarlo (por defecto `jarvis`) |
    | `cortar_hablando` | Si hablarle mientras responde lo corta. Por defecto no (decir «Jarvis» siempre lo corta); `"auto"` solo con cascos, `true` siempre |
+   | `stt_precision` | `"auto"` (por defecto) elige el modelo de transcripción según tu procesador; `"int8"` o `"fp32"` lo fuerzan |
    | `claude_prearranque` | Al oír «Jarvis», prepara Claude aunque conteste antes el modelo local, por si la orden necesita internet. Por defecto `true` |
    | `memoria_por_significado` | Buscar lo que le pediste recordar también por significado (necesita el modelo de *embeddings*). Por defecto `true` |
    | `embedding_model` | El modelo de *embeddings* de LM Studio. Por defecto `text-embedding-nomic-embed-text-v1.5` |
@@ -260,6 +261,7 @@ deshacer, se registra con `confirm=True` y pedirá tu «sí» antes de ejecutars
 
 | Qué pasa | Qué mirar |
 | --- | --- |
+| Entiende mal lo que dices, o cosas en inglés sin sentido | Mira `data/voz.log`: si «oído=» nunca empieza por una frase con mayúscula y puntuación, el transcriptor no está contestando. En procesadores sin VNNI el modelo comprimido falla; `"stt_precision": "fp32"` fuerza el de precisión completa (es lo que hace `"auto"`) |
 | No se despierta | Que el micrófono sea el predeterminado de Windows. Con altavoces puede oírse a sí mismo: mejor con cascos |
 | Tarda mucho o dice que no ha podido | Que LM Studio esté abierto con el servidor en el puerto 1235 (`lms ps`) y que la GPU tenga VRAM libre |
 | No habla por el PC | Faltan los ficheros de `models/kokoro/`. El estado del panel dice «sin kokoro» y la voz sale por el móvil |
