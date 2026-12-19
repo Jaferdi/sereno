@@ -84,6 +84,32 @@ class AsksForDataTest(unittest.TestCase):
         self.assertTrue(result["reply"])
 
 
+class ClaimedWithoutActionTest(unittest.TestCase):
+    """Bench: "aumenta la intensidad del altavoz" came back as volumen_general + "He subido el volumen", fix_order
+    dropped the action (no volume word) and the reply that was left claimed something nobody did."""
+
+    def brain(self, local_out):
+        calls = []
+        brain = cerebro.Brain("m", lambda intent: "", lambda intent: None, lambda: "", lambda line: None, ".",
+                              local_model="qwen")
+        brain._call_local = lambda system, schema, prompt: calls.append("local") or {"structured_output": local_out}
+        brain._call = lambda system, schema, prompt: calls.append("claude") or {
+            "structured_output": {"respuesta": "Hecho.", "acciones": []}}
+        return brain, calls
+
+    def test_action_that_fix_order_drops_leaves_a_lie_for_claude(self):
+        brain, calls = self.brain({"respuesta": "He subido el volumen diez puntos.", "acciones": [
+            {"herramienta": "volumen_general", "nivel": None, "cambio": 10, "silenciar": None}]})
+        brain.ask("aumenta la intensidad del altavoz", {}, "situación")
+        self.assertEqual(calls, ["local", "claude"])
+
+    def test_the_same_claim_with_its_action_stays_local(self):
+        brain, calls = self.brain({"respuesta": "He subido el volumen diez puntos.", "acciones": [
+            {"herramienta": "volumen_general", "nivel": None, "cambio": 10, "silenciar": None}]})
+        brain.ask("sube el volumen", {}, "situación")
+        self.assertEqual(calls, ["local"])
+
+
 class VolumeCheckTest(unittest.TestCase):
     def run_volume(self, level, after):
         stats = types.SimpleNamespace(audio={"volume": after}, refresh_audio=lambda: None)

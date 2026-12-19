@@ -14,8 +14,8 @@ import time
 
 from sereno.asistente.flujo import ReplyStream
 from sereno.asistente.frases import asks_data, is_question, is_yes
-from sereno.asistente.herramientas import (FILE_TOOLS, LOOKS_UP, QUIET_TOOLS, SPOKEN_TOOLS, build_schema,
-    build_schema_local, build_system, drop_empty, fix_order, local_fields, needs_internet, to_intent)
+from sereno.asistente.herramientas import (CLAIMS_DONE, FILE_TOOLS, LOOKS_UP, QUIET_TOOLS, SPOKEN_TOOLS, build_schema,
+    build_schema_local, build_system, drop_empty, fix_order, local_fields, needs_internet, claims_done, to_intent)
 from sereno.asistente.llm import LLM_URL, _claude_exe, _post, llm_json, loaded_models, models_api
 
 
@@ -188,7 +188,7 @@ class Brain:
         # Short timeout: a cold load takes ~6 s; anything slower means the GPU is busy and Claude is the better bet.
         data, usage = llm_json(self.llm, self.local_model,
                                [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                               schema, 0.2, 400, 20, on_text=stream.feed if stream else None)
+                               schema, 0, 400, 20, on_text=stream.feed if stream else None)
         if stream is not None:
             stream.finish()
         fields = local_fields(schema)
@@ -251,12 +251,14 @@ class Brain:
             try:
                 # A sentence about looking something up means Claude will answer: it is not said.
                 args = (build_system(ctx, local=True), build_schema_local(ctx), prompt)
-                live = stream(lambda sentence: not LOOKS_UP.search(sentence))
+                live = stream(lambda sentence: not (LOOKS_UP.search(sentence) or CLAIMS_DONE.search(sentence)))
                 data = self._call_local(*args, live) if live else self._call_local(*args)
                 out = data["structured_output"]
                 tools = [a.get("herramienta") for a in out.get("acciones") or []]
                 if "consultar_internet" in tools or needs_internet(out):
                     self.log("local: necesita internet, paso a Claude")
+                elif claims_done(dict(out, acciones=fix_order(out.get("acciones") or [], self.order))):
+                    self.log("local: dice que lo ha hecho sin acción, paso a Claude")
                 elif tools and set(tools) <= QUIET_TOOLS and asks_data(self.order) and not out.get("respuesta"):
                     # Only opening something while the order asks to be told a thing: the rest of it was dropped.
                     self.log("local: solo abre y la orden pide un dato, paso a Claude")

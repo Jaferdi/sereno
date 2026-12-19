@@ -129,6 +129,24 @@ LOCAL_EXTRA = ("- consultar_internet: no tienes internet. Si la pregunta necesit
                "y deja \"respuesta\" vacía; otro asistente con internet contestará.")
 
 
+# The local model answered chat with an action, or an order with only "ya lo he hecho". Examples in the exact output
+# shape; the frases are not the lab's, or the bench would measure memory instead of understanding.
+LOCAL_EXAMPLES = (
+    "Si lo que llega no es una orden para el PC (charla, una opinión, algo dicho a otra persona), \"acciones\" va vacío y "
+    "\"respuesta\" es una frase corta; nunca elijas una herramienta por parecerse. Si es una orden, hazla en \"acciones\": "
+    "decir que está hecha sin la acción no la hace.\n\n"
+    "Ejemplos (orden transcrita por voz -> tu salida):\n"
+    "Orden: quita un poco el volumen que está muy alto\n"
+    "{\"acciones\": [{\"herramienta\": \"volumen_general\", \"nivel\": null, \"cambio\": -10, \"silenciar\": null}], "
+    "\"respuesta\": \"\"}\n"
+    "Orden: jajaja qué bueno eso que ha dicho\n"
+    "{\"acciones\": [], \"respuesta\": \"Ja, sí.\"}\n"
+    "Orden: que ruido tan raro hace el ventilador\n"
+    "{\"acciones\": [], \"respuesta\": \"Puede ser polvo. ¿Quieres que mire la temperatura?\"}\n"
+    "Orden: corta ya eso que suena\n"
+    "{\"acciones\": [{\"herramienta\": \"musica\", \"accion\": \"pausar\"}], \"respuesta\": \"\"}")
+
+
 # Fields each tool reads, with the enum values that make sense for it. The local model gets one schema per tool:
 # writing all ~19 fields as null was most of its output (130+ tokens, ~2.5 s, for "sube el volumen"), and with every
 # field optional it wandered into wrong ones ("que": "album" on a reminder) and could not go back for the right one.
@@ -229,6 +247,18 @@ def needs_internet(out):
     return not reply or bool(LOOKS_UP.search(reply))
 
 
+# A reply that says it did, or is going to do, something. With no action behind it nothing happened.
+CLAIMS_DONE = re.compile(r"(?:^|[.!?¡¿,]\s*)(?:(?:ya\s+)?(?:lo|la|los|las)?\s*he\s+(?:subido|bajado|puesto|pausado|silenciado|"
+                         r"cambiado|abierto|cerrado|activado|desactivado|quitado|minimizado|pasado)|hecho\b|"
+                         r"(?:subo|bajo|pongo|pauso|silencio|paro|detengo|cambio|abro|cierro)\s+(?:el|la|un|una|los|las|a)\b|"
+                         r"voy a (?:poner|subir|bajar|pausar|cambiar|abrir|cerrar))", re.I)
+
+
+def claims_done(out):
+    """The local model wrote "He subido el volumen" and called nothing; Claude takes the order."""
+    return not out.get("acciones") and bool(CLAIMS_DONE.search(out.get("respuesta") or ""))
+
+
 def drop_empty(actions):
     """The local model sometimes tacks argument-less actions onto small talk ("hola" -> volumen_general with every
     field null, which would raise the volume by 10). An action whose tool needs data and got none is noise."""
@@ -260,7 +290,8 @@ def build_system(ctx, local=False):
         listing = "; ".join("%s = %s" % (a["id"], a["label"]) for a in ctx["actions"])
         extra.append("- boton_panel: id = pulsa un botón del panel (abrir apps, atajos, capturas, bloquear, apagar...). "
                      "Botones: " + listing)
-    return SYSTEM % "\n".join(extra)
+    system = SYSTEM % "\n".join(extra)
+    return system + "\n\n" + LOCAL_EXAMPLES if local else system
 
 
 def event_intent(args, ctx, now):

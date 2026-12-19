@@ -285,6 +285,23 @@ class NeedsInternetTest(unittest.TestCase):
                                                  "acciones": [{"herramienta": "poner_video"}]}))
 
 
+class ClaimsDoneTest(unittest.TestCase):
+    """The local model answers "He subido el volumen" with no action in 1 order in 8 (bench): nothing was done."""
+
+    def test_claim_without_action_goes_to_claude(self):
+        for reply in ("He subido el volumen diez puntos.", "He bajado un poco el volumen.", "Bajo el volumen diez puntos.",
+                      "Hecho.", "Vale, he puesto la canción anterior.", "De acuerdo, voy a poner la canción anterior."):
+            with self.subTest(reply):
+                self.assertTrue(herramientas.claims_done({"respuesta": reply, "acciones": []}))
+
+    def test_claim_with_action_or_plain_answer_stays_local(self):
+        action = [{"herramienta": "volumen_general"}]
+        self.assertFalse(herramientas.claims_done({"respuesta": "He subido el volumen.", "acciones": action}))
+        for reply in ("¡Hola! ¿En qué te ayudo?", "El volumen está bajo, ¿lo subo?", "Ja, sí.", ""):
+            with self.subTest(reply):
+                self.assertFalse(herramientas.claims_done({"respuesta": reply, "acciones": []}))
+
+
 class BareNumberIsMinutesTest(unittest.TestCase):
     """After "recuérdame en 10 minutos sacar la pizza", "mejor en 20" came back as 20 seconds 1 time in 3."""
 
