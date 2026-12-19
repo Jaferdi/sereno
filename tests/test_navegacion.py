@@ -1,4 +1,3 @@
-import json
 import os
 import sys
 import time
@@ -149,11 +148,6 @@ class NavWindowTest(unittest.TestCase):
         self.voice._command(["abre la carpeta de descargas"])
         self.assertEqual(self.asked, ["baja", "abre la carpeta de descargas"])
 
-    def test_vosk_reading_wins_when_parakeet_hears_english(self):
-        # Parakeet writes a lone "baja" as "Back up." or "Bye hurt."; Vosk only knows Spanish.
-        self.voice._command(["Back up.", "baja", "bata"])
-        self.assertEqual(self.asked, ["baja"])
-
     def test_no_window_while_playing(self):
         old = app.GAME.on
         app.GAME.on = True
@@ -177,69 +171,33 @@ class NavWindowTest(unittest.TestCase):
         self.assertFalse(self.voice.nav_turn)
 
 
-class PartialRecognizer:
-    heard = ""
-
-    def __init__(self, model, rate, grammar=None):
-        pass
-
-    def SetWords(self, on):
-        pass
-
-    def SetMaxAlternatives(self, n):
-        pass
-
-    def AcceptWaveform(self, data):
-        if data == b"TALK":
-            PartialRecognizer.heard = "baja"
-        return False
-
-    def PartialResult(self):
-        return json.dumps({"partial": PartialRecognizer.heard})
-
-    def FinalResult(self):
-        return json.dumps({"text": PartialRecognizer.heard})
-
-
 class EagerEndTest(unittest.TestCase):
-    """Vosk takes ~1 s of silence to close a lone "baja"; in the move window a steady move ends the turn sooner."""
+    """The listener waits ORDER_PAUSE_CHUNKS of silence to close an order; in the move window, a transcription that
+    already reads as a move ends the turn sooner."""
 
-    def run_loop(self, eager):
+    def run_listener(self, eager, said="baja"):
         commands = []
-        listener = escucha.Listener(os.devnull, lambda f: None, commands.append, lambda f: None)
-        PartialRecognizer.heard = ""
+        listener = escucha.Listener(lambda f: None, commands.append, lambda f: None, transcribe=lambda pcm: said)
         listener.listen_now(0, 8, followup=True, eager=eager)
-        chunks = [b"\0\0", b"TALK"] + [b"\0\0"] * 6
-        reads = iter(range(len(chunks)))
-        listener.enabled = lambda: next(reads, None) is not None
-        listener._loop(types.SimpleNamespace(KaldiRecognizer=PartialRecognizer), None,
-                       types.SimpleNamespace(read=lambda: chunks.pop(0) if chunks else b"\0\0"))
-        return commands
-
-    def test_a_steady_move_ends_the_turn(self):
-        self.assertEqual(self.run_loop(lambda text: text == "baja"), [["baja"]])
-
-    def test_without_eager_it_waits(self):
-        self.assertEqual(self.run_loop(None), [])
-
-    def test_parakeet_early_text_also_ends_it(self):
-        # Vosk's best guess for "Nueva pestaña" was "prueba pestaña"; Parakeet's early text, done 0.3 s into the
-        # silence, already reads as a move.
-        commands = []
-        listener = escucha.Listener(os.devnull, lambda f: None, commands.append, lambda f: None,
-                                   transcribe=lambda pcm: "Nueva pestaña.")
-        PartialRecognizer.heard = "prueba pestaña"
-        listener.listen_now(0, 8, followup=True, eager=lambda t: bool(reglas.nav(reglas.clean(t))))
         loud = b"\x00\x40" * (microfono.CHUNK // 2)
-        chunks = [b"\0" * microfono.CHUNK] + [loud] * 5 + [b"\0" * microfono.CHUNK] * 8
+        chunks = [b"\0" * microfono.CHUNK] + [loud] * 5 + [b"\0" * microfono.CHUNK] * (escucha.ORDER_PAUSE_CHUNKS - 2)
         reads = iter(range(len(chunks)))
         listener.enabled = lambda: next(reads, None) is not None
 
         def read():
             time.sleep(0.02)
             return chunks.pop(0) if chunks else b"\0" * microfono.CHUNK
-        listener._loop(types.SimpleNamespace(KaldiRecognizer=PartialRecognizer), None, types.SimpleNamespace(read=read))
-        self.assertEqual(commands[0][0], "Nueva pestaña.")
+        listener._loop(types.SimpleNamespace(heard=lambda pcm: False, reset=lambda: None), types.SimpleNamespace(read=read))
+        return commands
+
+    def test_a_move_ends_the_turn_before_the_long_pause(self):
+        self.assertEqual(self.run_listener(lambda text: text == "baja"), [["baja"]])
+
+    def test_without_eager_it_waits(self):
+        self.assertEqual(self.run_listener(None), [])
+
+    def test_an_order_that_is_not_a_move_waits(self):
+        self.assertEqual(self.run_listener(lambda text: reglas.nav(reglas.clean(text)) is not None, "abre youtube"), [])
 
 
 class EmptyFollowupTest(unittest.TestCase):
@@ -247,28 +205,15 @@ class EmptyFollowupTest(unittest.TestCase):
 
     def test_an_empty_follow_up_keeps_the_last_recording(self):
         saved = []
-        listener = escucha.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None)
+        listener = escucha.Listener(lambda f: None, lambda t: None, lambda f: None)
         listener._save_audio = lambda: saved.append(True)
         listener.followup = True
-        listener._finish(type("R", (), {"FinalResult": lambda s: '{"text": ""}'})(), final=True)
+        listener._finish()
         self.assertEqual(saved, [])
         listener.followup = False
-        listener._finish(type("R", (), {"FinalResult": lambda s: '{"text": ""}'})(), final=True)
+        listener._finish()
         self.assertEqual(saved, [True])
 
-
-class WokeFlagTest(unittest.TestCase):
-    def finish(self, heard):
-        got = []
-        listener = escucha.Listener(os.devnull, lambda f: None, got.append, lambda f: None, transcribe=lambda pcm: heard)
-        listener.audio, listener.wake_audio = [b"ORDER"], b""
-        listener._finish(type("R", (), {"FinalResult": lambda s: '{"text": "x"}', "Result": lambda s: '{"text": "x"}'})(),
-                         final=False)
-        return listener.woke, got[0][0]
-
-    def test_follow_up_turn_records_whether_it_started_with_the_wake_word(self):
-        self.assertEqual(self.finish("Harvey, abre YouTube."), (True, "abre YouTube."))
-        self.assertEqual(self.finish("Baja un poco."), (False, "Baja un poco."))
 
 
 if __name__ == "__main__":

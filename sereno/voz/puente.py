@@ -32,6 +32,9 @@ def lab_volume(level):
         app.STATS.refresh_audio()
 
 
+WAKE_MODEL = os.path.join(rutas.ROOT, "models", "wake", "oye_jarvis.onnx")
+VERIFIER = os.path.join(rutas.DATA, "verificador.pkl")
+
 # Seconds after a quiet move during which the next one needs no wake word.
 NAV_WINDOW = 8
 REPEAT_NAV = re.compile(r"^(?:y )?(?:mas|otra vez|otra|sigue|mas todavia)$")
@@ -189,8 +192,15 @@ class Voice:
         self.names = nombres.Names(os.path.join(
             rutas.DATA, "nombres.json" if self.stt.precision == "int8" else "nombres-fp32.json"))
         self.listener = escucha.Listener(
-            os.path.join(rutas.ROOT, "models", "vosk-model-small-es-0.42"), self._wake, self._command, self._idle,
+            self._wake, self._command, self._idle,
             wake_word=app.CONFIG.get("wake_word", "jarvis"),
+            # models/wake/oye_jarvis.onnx is the trained Spanish "oye Jarvis"; without it, openWakeWord's bundled
+            # English "hey_jarvis". wake_model may point to another one. data/verificador.pkl, if there, is the
+            # check on the user's own voice.
+            detector=lambda: escucha.WakeDetector(
+                app.CONFIG.get("wake_model", WAKE_MODEL if os.path.exists(WAKE_MODEL) else "hey_jarvis"),
+                verifier=VERIFIER if os.path.exists(VERIFIER) else None,
+                threshold=app.CONFIG.get("wake_threshold", 0.7)),
             # The microphone also opens for a conversation started from the phone when the wake word is off.
             # Private mode wins over everything: the microphone device is closed, not just ignored.
             enabled=lambda: not app.CONFIG.get("private") and (app.CONFIG.get("voice", True) or self.conversing()),
@@ -199,8 +209,7 @@ class Voice:
             debug_wav=os.path.join(rutas.DATA, "ultima-orden.wav"),
             transcribe=self._transcribe, before_wake=reglas.BEFORE_WAKE,
             on_reject=lambda text: self._log("falsa activación, no era para mí: %s" % text),
-            vad=self._vad(transcripcion), speaking=self._can_be_cut, on_barge=self._barge,
-            decoys_file=os.path.join(rutas.DATA, "senuelos.json"))
+            vad=self._vad(transcripcion), speaking=self._can_be_cut, on_barge=self._barge)
         self.speaker = habla.Speaker(os.path.join(rutas.ROOT, "models", "kokoro"), app.CONFIG.get("tts_voice", "em_alex"))
         threading.Thread(target=self._learn_names, daemon=True).start()
         threading.Thread(target=self._lab_loop, daemon=True).start()
@@ -462,14 +471,10 @@ class Voice:
 
     def _command(self, texts):
         if app.BRAIN and app.CONFIG.get("claude", True):
-            # Claude copes with Whisper's wording; a Vosk alternative that merely parses would mislead it.
             text = texts[0]
         else:
             ctx = ordenes.assistant_context()
             text = next((t for t in texts if reglas.interpret(t, ctx).get("do")), texts[0])
-        if len(text.split()) <= 3 and not reglas.nav(reglas.clean(text)):
-            # Parakeet writes a lone "baja" as "Back up." or "Bye hurt."; Vosk only knows Spanish.
-            text = next((t for t in texts[1:] if reglas.nav(reglas.clean(t))), text)
         nav_turn, self.nav_turn = self.nav_turn, False
         if nav_turn and not getattr(self.listener, "woke", True):
             said = reglas.clean(text)

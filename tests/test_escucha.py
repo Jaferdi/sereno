@@ -1,4 +1,3 @@
-import json
 import os
 import sys
 import types
@@ -8,28 +7,24 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sereno import rutas  # noqa: E402
 from sereno.voz import escucha  # noqa: E402
-from sereno.voz import transcripcion  # noqa: E402
 from sereno.voz import microfono  # noqa: E402
+from sereno.voz import transcripcion  # noqa: E402
+
+LOUD = b"\x00\x40" * (microfono.CHUNK // 2)
+QUIET = b"\0" * microfono.CHUNK
 
 
-class FakeRecognizer:
-    def __init__(self, model, rate, grammar=None):
-        self.grammar = grammar
+class FakeDetector:
+    """Hears the wake word in every chunk that starts with b"J"."""
 
-    def SetWords(self, on):
-        pass
+    def __init__(self):
+        self.resets = 0
 
-    def SetMaxAlternatives(self, n):
-        pass
+    def heard(self, pcm):
+        return pcm[:1] == b"J"
 
-    def AcceptWaveform(self, data):
-        return self.grammar is not None and data == b"JARVIS"
-
-    def Result(self):
-        return json.dumps({"result": [{"word": "jarvis", "end": 0.0}]})
-
-    def PartialResult(self):
-        return json.dumps({"partial": ""})
+    def reset(self):
+        self.resets += 1
 
 
 class FakeMic:
@@ -40,55 +35,64 @@ class FakeMic:
         return self.chunks.pop(0) if self.chunks else b"\0\0"
 
 
+def run_loop(listener, chunks, detector=None):
+    mic = FakeMic(chunks)
+    reads = iter(range(len(chunks) + 2))
+    listener.enabled = lambda: next(reads, None) is not None
+    listener._loop(detector or FakeDetector(), mic)
+
+
 class InterruptTest(unittest.TestCase):
     def test_wake_word_cuts_a_reply_being_spoken(self):
         woke = []
-        listener = escucha.Listener(os.devnull, woke.append, lambda t: None, lambda f: None)
+        listener = escucha.Listener(woke.append, lambda t: None, lambda f: None)
         listener.listen_now(delay=60, timeout=6, followup=True)  # Jarvis is still talking for a minute
-        mic = FakeMic([b"\0\0", b"JARVIS"])
-        reads = iter(range(4))
-        listener.enabled = lambda: next(reads, None) is not None
-        listener._loop(types.SimpleNamespace(KaldiRecognizer=FakeRecognizer), None, mic)
+        run_loop(listener, [b"\0\0", b"JARVIS"])
         self.assertEqual(woke, [False])
         self.assertIsNone(listener.armed)
 
 
-class FakeResult:
-    def __init__(self, text):
-        self.text = text
+class OrderTextTest(unittest.TestCase):
+    """What Parakeet writes becomes the order: the wake word is cut off its start, and nothing is discarded for
+    not having it."""
 
-    def Result(self):
-        return json.dumps({"text": self.text})
-
-    FinalResult = Result
-
-
-class WakeCheckTest(unittest.TestCase):
-    def finish(self, whisper_text, vosk_text="pon musica", wake_audio=b"WAKE"):
+    def finish(self, heard, via_wake=True, followup=False, vad=None):
         calls = {"command": [], "reject": [], "idle": []}
-        listener = escucha.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
-                                   transcribe=lambda pcm: whisper_text, on_reject=calls["reject"].append)
-        listener.audio, listener.wake_audio = [b"ORDER"], wake_audio
-        listener._finish(FakeResult(vosk_text), final=False)
-        return calls
+        listener = escucha.Listener(lambda f: None, calls["command"].append, calls["idle"].append,
+                                   transcribe=lambda pcm: heard, on_reject=calls["reject"].append, vad=vad)
+        listener.audio, listener.via_wake, listener.followup = [b"ORDER"], via_wake, followup
+        listener._finish()
+        return calls, listener
 
-    def test_whisper_hearing_no_wake_word_drops_the_order(self):
-        for heard in ("La.", "Y a Polonia, fíjate que yo creo que es...", "No se ve mucho."):
-            calls = self.finish(heard)
-            self.assertEqual(calls["command"], [], heard)
-            self.assertEqual(calls["reject"], [heard])
-            self.assertEqual(calls["idle"], [True])  # silent: no "didn't understand" beep for a false alarm
+    def test_the_wake_word_is_cut_off_the_start(self):
+        for heard, order in (("Jarvis, pon la música.", "pon la música."), ("Yarvis sube el volumen", "sube el volumen"),
+                             ("Oye, Járvis, pon la música", "pon la música"), ("Harvey, abre YouTube.", "abre YouTube."),
+                             ("vis, pon la música", "pon la música"), ("Bis. Sube el volumen", "Sube el volumen")):
+            calls, _ = self.finish(heard)
+            self.assertEqual(calls["command"], [[order]], heard)
 
-    def test_real_orders_pass_without_the_wake_word(self):
-        for heard in ("Jarvis, pon la música.", "Yarvis sube el volumen", "Oye, Járvis, pon la música"):
-            calls = self.finish(heard)
-            self.assertEqual(calls["reject"], [], heard)
-            self.assertNotRegex(calls["command"][0][0], r"(?i)arvis")
+    def test_a_missing_wake_word_does_not_drop_the_order(self):
+        calls, _ = self.finish("Pon la música.")
+        self.assertEqual(calls["command"], [["Pon la música."]])
+        self.assertEqual(calls["reject"], [])
 
-    def test_unverifiable_cases_trust_vosk(self):
-        self.assertEqual(self.finish("")["command"], [["pon musica"]])  # Whisper not loaded or only noise
-        followup = self.finish("pon la música", wake_audio=b"")  # conversation turn: no wake word expected
-        self.assertEqual(followup["command"], [["pon la música", "pon musica"]])
+    def test_a_word_that_only_looks_like_the_leftover_of_the_wake_word_stays(self):
+        calls, _ = self.finish("vi la película")
+        self.assertEqual(calls["command"], [["vi la película"]])
+
+    def test_follow_up_turn_records_whether_it_started_with_the_wake_word(self):
+        calls, listener = self.finish("Harvey, abre YouTube.", via_wake=False)
+        self.assertEqual((listener.woke, calls["command"]), (True, [["abre YouTube."]]))
+        calls, listener = self.finish("Baja un poco.", via_wake=False)
+        self.assertEqual((listener.woke, calls["command"]), (False, [["Baja un poco."]]))
+
+    def test_an_order_after_the_wake_word_counts_as_woken(self):
+        _, listener = self.finish("pon música")
+        self.assertTrue(listener.woke)
+
+    def test_nothing_heard_is_not_understood(self):
+        calls, _ = self.finish("")
+        self.assertEqual((calls["command"], calls["idle"]), ([], [False]))
 
     def test_wake_spellings(self):
         match = escucha.wake_pattern("jarvis").search
@@ -100,47 +104,62 @@ class WakeCheckTest(unittest.TestCase):
         self.assertTrue(escucha.wake_pattern("viernes").search("Viernes, pon música"))
 
 
-class TrailingRecognizer(FakeRecognizer):
-    """Wake grammar fires on the chunk of b"J"; the order recognizer only ever hears silence."""
-
-    def AcceptWaveform(self, data):
-        return self.grammar is not None and data[:1] == b"J"
-
-    def Result(self):
-        return json.dumps({"result": [{"word": "jarvis", "start": 1.0, "end": 1.1}]})
-
-
 class TrailingWakeTest(unittest.TestCase):
     BEFORE = r"(buenos d[ií]as|qu[eé] (tengo|me toca)( hoy)?)\W*$"
 
-    def run_loop(self, whisper_text):
+    def run_listener(self, said):
         calls, heard = {"command": [], "idle": []}, []
 
         def transcribe(pcm):
             heard.append(pcm)
-            return whisper_text
+            return said
 
-        listener = escucha.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
+        listener = escucha.Listener(lambda f: None, calls["command"].append, calls["idle"].append,
                                    transcribe=transcribe, before_wake=self.BEFORE)
-        chunks = [b"P" * microfono.CHUNK] * 10 + [b"J" * microfono.CHUNK] + [b"\0" * microfono.CHUNK] * 30
-        mic = FakeMic(chunks)
-        reads = iter(range(len(chunks)))
-        listener.enabled = lambda: next(reads, None) is not None
-        listener._loop(types.SimpleNamespace(KaldiRecognizer=TrailingRecognizer), None, mic)
+        run_loop(listener, [b"P" * microfono.CHUNK] * 10 + [b"J" * microfono.CHUNK] + [QUIET] * 30)
         return calls, heard
 
     def test_greeting_before_the_wake_word_is_the_order(self):
-        calls, heard = self.run_loop("Buenos días, Jarvis.")
+        calls, heard = self.run_listener("Buenos días, Jarvis.")
         self.assertEqual(calls["command"], [["Buenos días"]])
-        self.assertTrue(heard[0].startswith(b"P"))  # Whisper got what was said before "Jarvis"
+        self.assertTrue(any(pcm.startswith(b"P") for pcm in heard))  # Parakeet got what was said before "Jarvis"
 
     def test_question_before_the_wake_word(self):
-        calls, _ = self.run_loop("¿Qué tengo hoy, Yarvis?")
+        calls, _ = self.run_listener("¿Qué tengo hoy, Yarvis?")
         self.assertEqual(calls["command"], [["¿Qué tengo hoy"]])
 
     def test_other_talk_ending_in_jarvis_is_not_an_order(self):
-        calls, _ = self.run_loop("y entonces se lo dije a Jarvis")
+        calls, _ = self.run_listener("y entonces se lo dije a Jarvis")
         self.assertEqual(calls["command"], [])
+
+
+class OrderLoopTest(unittest.TestCase):
+    def run_listener(self, chunks, said="Jarvis, abre el navegador y busca dune tres"):
+        calls = {"wake": [], "command": [], "idle": []}
+        listener = escucha.Listener(calls["wake"].append, calls["command"].append, calls["idle"].append,
+                                   transcribe=lambda pcm: said)
+        detector = FakeDetector()
+        run_loop(listener, chunks, detector)
+        return calls, detector
+
+    def test_the_order_ends_at_a_long_enough_silence(self):
+        calls, detector = self.run_listener([b"J" * microfono.CHUNK] + [LOUD] * 5 + [QUIET] * 10)
+        self.assertEqual(calls["wake"], [False])
+        self.assertEqual(calls["command"], [["abre el navegador y busca dune tres"]])
+        self.assertGreaterEqual(detector.resets, 2)  # on the wake word, and when the order ends
+
+    def test_a_breath_in_the_middle_does_not_end_it(self):
+        # The pause is shorter than ORDER_PAUSE_CHUNKS: "abre el navegador, ... y busca Dune 3" is one order.
+        heard = []
+        listener = escucha.Listener(lambda f: None, lambda t: None, lambda f: None,
+                                   transcribe=lambda pcm: heard.append(pcm) or "x")
+        chunks = [b"J" * microfono.CHUNK] + [LOUD] * 3 + [QUIET] * 4 + [LOUD] * 3 + [QUIET] * 10
+        run_loop(listener, chunks)
+        self.assertGreaterEqual(len(heard[-1]), microfono.CHUNK * 10)  # both stretches in what was transcribed
+
+    def test_silence_after_the_wake_word_waits_for_the_order(self):
+        calls, _ = self.run_listener([b"J" * microfono.CHUNK] + [QUIET] * 20)
+        self.assertEqual((calls["command"], calls["idle"]), ([], []))
 
 
 class WhisperFilterTest(unittest.TestCase):
@@ -162,6 +181,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+
 class FakeVad:
     """Speech is whatever chunk says VOICE."""
 
@@ -172,66 +192,59 @@ class FakeVad:
 class BargeTest(unittest.TestCase):
     """Talking over Jarvis (with a headset, so he can't hear himself) cuts him off without the wake word."""
 
-    def run_loop(self, chunks, speaking=True, followup=True):
-        events = {"barge": 0, "wake": [], "heard": []}
-        listener = escucha.Listener(os.devnull, events["wake"].append, lambda t: None, lambda f: None, vad=FakeVad(),
+    def run_listener(self, chunks, speaking=True, followup=True):
+        events = {"barge": 0, "wake": []}
+        listener = escucha.Listener(events["wake"].append, lambda t: None, lambda f: None, vad=FakeVad(),
                                    speaking=lambda: speaking, on_barge=lambda: events.__setitem__("barge", events["barge"] + 1))
         if followup:
             listener.listen_now(delay=60, timeout=6, followup=True)  # the reply still has a minute to go
-        mic = FakeMic(chunks)
-        reads = iter(range(len(chunks) + 2))
-        listener.enabled = lambda: next(reads, None) is not None
-
-        class Rec(FakeRecognizer):
-            def AcceptWaveform(self, data):
-                if self.grammar is None:
-                    events["heard"].append(data)
-                return False
-
-        listener._loop(types.SimpleNamespace(KaldiRecognizer=Rec), None, mic)
+        run_loop(listener, chunks)
         return events, listener
 
     def test_sustained_voice_cuts_and_listens_with_what_was_said(self):
-        events, listener = self.run_loop([b"\0\0", b"VOICE1", b"VOICE2", b"VOICE3", b"VOICE4", b"VOICE5"])
+        events, listener = self.run_listener([b"\0\0", b"VOICE1", b"VOICE2", b"VOICE3", b"VOICE4", b"VOICE5"])
         self.assertEqual(events["barge"], 1)
         self.assertEqual(events["wake"], [True])  # the follow-up turn opened now, not when the reply would end
-        self.assertIn(b"VOICE1VOICE2VOICE3VOICE4", events["heard"][0])  # the start of what was said is not lost
+        self.assertIn(b"VOICE1VOICE2VOICE3VOICE4", b"".join(listener.audio))  # the start of what was said is not lost
 
     def test_a_short_sound_does_not_cut(self):
-        events, _ = self.run_loop([b"VOICE1", b"VOICE2", b"\0\0", b"VOICE3", b"\0\0"])
+        events, _ = self.run_listener([b"VOICE1", b"VOICE2", b"\0\0", b"VOICE3", b"\0\0"])
         self.assertEqual(events["barge"], 0)
 
     def test_only_while_jarvis_speaks(self):
-        events, _ = self.run_loop([b"VOICE%d" % i for i in range(6)], speaking=False)
+        events, _ = self.run_listener([b"VOICE%d" % i for i in range(6)], speaking=False)
         self.assertEqual(events["barge"], 0)
 
     def test_without_a_conversation_it_only_cuts(self):
-        events, listener = self.run_loop([b"VOICE%d" % i for i in range(6)], followup=False)
+        events, listener = self.run_listener([b"VOICE%d" % i for i in range(6)], followup=False)
         self.assertEqual(events["barge"], 1)
         self.assertEqual(events["wake"], [])
 
 
 class SileroCheckTest(unittest.TestCase):
-    """Whisper hearing nothing used to mean "trust Vosk"; now Silero has to hear a voice for that."""
+    """A wake-word hit followed by noise and no words is a false alarm: dropped without a "didn't understand" beep."""
 
     def finish(self, speech):
-        calls = {"command": [], "idle": []}
+        calls = {"command": [], "idle": [], "reject": []}
 
         class Vad:
             def has_speech(self, pcm, frames=6):
                 return speech
 
-        listener = escucha.Listener(os.devnull, lambda f: None, calls["command"].append, calls["idle"].append,
-                                   transcribe=lambda pcm: "", vad=Vad())
-        listener.audio, listener.wake_audio = [b"ORDER"], b"WAKE"
-        listener._finish(FakeResult("los"), final=False)
+        listener = escucha.Listener(lambda f: None, calls["command"].append, calls["idle"].append,
+                                   transcribe=lambda pcm: "", vad=Vad(), on_reject=calls["reject"].append)
+        listener.audio, listener.via_wake = [b"ORDER"], True
+        listener._finish()
         return calls
 
-    def test_noise_is_dropped(self):
-        self.assertEqual(self.finish(False), {"command": [], "idle": [True]})
+    def test_noise_is_dropped_silently(self):
+        calls = self.finish(False)
+        self.assertEqual((calls["command"], calls["idle"]), ([], [True]))
+        self.assertEqual(len(calls["reject"]), 1)
 
-    def test_a_voice_still_trusts_vosk(self):
-        self.assertEqual(self.finish(True)["command"], [["los"]])
+    def test_a_voice_nobody_understood_is_not_silent(self):
+        calls = self.finish(True)
+        self.assertEqual((calls["command"], calls["idle"], calls["reject"]), ([], [False], []))
 
 
 @unittest.skipUnless(os.path.exists(os.path.join(rutas.ROOT, "data", "ultima-orden.wav")),
@@ -266,7 +279,7 @@ def tone(db, chunks=1):
 
 
 class EarlyTest(unittest.TestCase):
-    """Whisper (~1.5 s) starts in the pause at the end of the order instead of after Vosk closes it (~1 s later)."""
+    """The transcription starts in the pause at the end of the order instead of after the listener closes it."""
 
     def setUp(self):
         self.calls = []
@@ -311,97 +324,3 @@ class EarlyTest(unittest.TestCase):
         self.feed(early, tone(-15, 10), tone(-42, 10))
         self.assertEqual(early.take(), "pon música")
 
-
-class DecoyTest(unittest.TestCase):
-    """With only "jarvis" in its grammar Vosk mapped everyday talk onto it; common words now absorb that talk."""
-
-    def test_wake_grammar_carries_everyday_words(self):
-        listener = escucha.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None)
-        grammar = listener._wake_recognizer(types.SimpleNamespace(KaldiRecognizer=FakeRecognizer), None).grammar
-        words = json.loads(grammar)
-        self.assertEqual(words[0], "jarvis")
-        self.assertIn("jardín", grammar)  # Vosk takes "í" literally and drops the word
-        self.assertGreater(len(words), 100)
-        self.assertNotIn("jarvis", words[1:])
-
-
-class SegmentRecognizer(FakeRecognizer):
-    """The order recognizer closes a stretch at each b"ENDS"; b"TALK" is speech still going on."""
-    texts = iter(["abre el navegador", "y busca dune tres"])
-
-    def AcceptWaveform(self, data):
-        if self.grammar is not None:
-            return data == b"JARVIS"
-        self.partial = data == b"TALK"
-        return data == b"ENDS"
-
-    def Result(self):
-        if self.grammar is not None:
-            return json.dumps({"result": [{"word": "jarvis", "end": 0.0}]})
-        return json.dumps({"text": next(self.texts)})
-
-    def FinalResult(self):
-        return json.dumps({"text": ""})
-
-    def PartialResult(self):
-        return json.dumps({"partial": "algo" if getattr(self, "partial", False) else ""})
-
-
-class PauseTest(unittest.TestCase):
-    """A short breath in the middle of an order used to end it: the rest ("y busca Dune 3...") was lost."""
-
-    def test_order_goes_on_after_a_pause(self):
-        commands = []
-        listener = escucha.Listener(os.devnull, lambda f: None, commands.append, lambda f: None)
-        SegmentRecognizer.texts = iter(["abre el navegador", "y busca dune tres"])
-        chunks = [b"JARVIS", b"TALK", b"ENDS", b"\0\0", b"\0\0", b"TALK", b"TALK", b"ENDS"] + [b"\0\0"] * 12
-        mic = FakeMic(chunks)
-        reads = iter(range(len(chunks)))
-        listener.enabled = lambda: next(reads, None) is not None
-        listener._loop(types.SimpleNamespace(KaldiRecognizer=SegmentRecognizer), None, mic)
-        self.assertEqual(commands, [["abre el navegador y busca dune tres"]])
-
-
-class LearnedDecoyTest(unittest.TestCase):
-    """What Whisper heard on a false alarm becomes decoys, so the room's own talk stops firing the wake word."""
-
-    def setUp(self):
-        import tempfile
-        self.dir = tempfile.TemporaryDirectory()
-        self.path = os.path.join(self.dir.name, "senuelos.json")
-
-    def tearDown(self):
-        self.dir.cleanup()
-
-    def listener(self, whisper_text):
-        listener = escucha.Listener(os.devnull, lambda f: None, lambda t: None, lambda f: None,
-                                   transcribe=lambda pcm: whisper_text, decoys_file=self.path)
-        listener.audio, listener.wake_audio = [b"ORDER"], b"WAKE"
-        return listener
-
-    def grammar(self, listener):
-        return json.loads(listener._wake_recognizer(types.SimpleNamespace(KaldiRecognizer=FakeRecognizer), None).grammar)
-
-    def test_a_false_alarm_teaches_its_words(self):
-        listener = self.listener("Pásame el Zarcillo, no, el otro.")
-        listener._finish(FakeResult("pon musica"), final=False)
-        listener._learn("dile a Harvis y a Yarvis")  # anything like the wake word must never become a decoy
-        words = self.grammar(listener)
-        self.assertIn("zarcillo", words)
-        self.assertIn("pásame", words)
-        self.assertIn("dile", words)
-        self.assertNotIn("harvis", words)
-        self.assertNotIn("yarvis", words)
-        self.assertEqual(words.count("jarvis"), 1)
-        # Kept for the next start.
-        self.assertIn("zarcillo", self.grammar(self.listener("")))
-
-    def test_a_real_order_teaches_nothing(self):
-        listener = self.listener("Jarvis, pon la música.")
-        listener._finish(FakeResult("pon musica"), final=False)
-        self.assertFalse(os.path.exists(self.path))
-
-    def test_the_list_is_capped(self):
-        listener = self.listener(" ".join("palabra%s" % chr(97 + i % 26) * (1 + i // 26) for i in range(900)))
-        listener._finish(FakeResult("pon musica"), final=False)
-        self.assertLessEqual(len(json.load(open(self.path, encoding="utf-8"))), escucha.LEARNED_DECOYS_MAX)
