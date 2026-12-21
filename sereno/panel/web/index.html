@@ -213,6 +213,33 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 .oreply { margin-top: 5px; font-size: 13px; color: var(--cyan); word-break: break-word; }
 @keyframes blink { 50% { opacity: .45; } }
 
+/* ---------- settings page ---------- */
+#p-ajustes { grid-template-rows: 1fr; }
+.setform { overflow-y: auto; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 6px; -webkit-user-select: text; user-select: text; }
+.seth { font-family: var(--num); font-size: 11px; letter-spacing: 2px; color: var(--cyan); margin: 10px 0 2px; text-transform: uppercase; }
+.seth:first-child { margin-top: 0; }
+.srow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 10px; background: var(--glass2); flex: none; }
+.srow .sl { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.2; }
+.srow .sl em { display: block; font-style: normal; font-size: 11px; color: var(--dim); font-weight: 600; margin-top: 1px; }
+.srow input[type=text], .srow input[type=password], .srow select, .pinrow input[type=password] { width: 46%; min-width: 0; height: 34px; border-radius: 9px; border: 1px solid var(--edge); background: rgba(5,10,16,.6); color: var(--text); font: inherit; font-size: 14px; font-weight: 600; padding: 0 9px; -webkit-user-select: text; user-select: text; }
+.srow input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--cyan); flex: none; }
+.srow input:focus, .srow select:focus, .pinrow input:focus { outline: none; border-color: var(--cyan); box-shadow: 0 0 10px rgba(41,231,255,.3); }
+.ips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 2px; }
+.ip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1px solid var(--edge); border-radius: 16px; background: var(--glass2); font-family: var(--num); font-size: 12px; }
+.ip button { border: 0; background: transparent; color: var(--red); font: inherit; font-size: 16px; line-height: 1; padding: 0 4px; }
+.ipadd { display: flex; gap: 6px; }
+.ipadd input { width: 150px; }
+.sbtn { border: 1px solid var(--cyan); background: rgba(41,231,255,.12); color: var(--cyan); border-radius: 10px; padding: 8px 16px; font: inherit; font-size: 14px; font-weight: 700; letter-spacing: 1px; flex: none; }
+.sbtn.alt { border-color: var(--edge); color: var(--dim); background: transparent; padding: 6px 10px; font-size: 12px; }
+.pinrow { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.pinrow input[type=password] { width: 138px; }
+.setmsg { font-size: 13px; font-weight: 700; margin: 2px 2px 4px; min-height: 18px; color: var(--green); }
+.setmsg.bad { color: var(--red); }
+.snote { font-size: 12px; color: var(--dim); margin: 0 2px 2px; }
+.alertas { display: none; margin-top: 6px; font-size: 12px; font-weight: 700; color: var(--amber); line-height: 1.3; }
+.alertas.on { display: block; }
+.alertas div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------- games page: tools + Steam covers ---------- */
 #p-juego { grid-template-rows: auto 1fr; gap: var(--gap); }
 .jtools { display: grid; gap: var(--gap); }
@@ -294,7 +321,9 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
   .ring .n { font-size: 15px; } .ring .n small { font-size: 9px; } .ring .k { font-size: 8.5px; letter-spacing: 1px; }
   .legend { justify-content: flex-end; gap: 8px; }
   .legend .c1, .legend .c4 { display: none; }
-  #tabs button { font-size: 12px; letter-spacing: .3px; padding: 7px 2px; }
+  #tabs { gap: 2px; padding: 3px; }
+  #tabs button { font-size: 10.5px; letter-spacing: 0; padding: 7px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #aibtn { width: 34px; }
   .jtools .tile { flex-direction: column; height: 62px; gap: 4px; padding: 4px 2px; }
   .jtools .tile .tx { font-size: 11px; }
   #p-musica { grid-template-columns: repeat(3, 1fr); grid-template-rows: 1.3fr 1fr .8fr .9fr;
@@ -338,6 +367,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
         <div class="clock glow" id="clock">--:--</div>
       </div>
       <div class="date" id="date"></div>
+      <div class="alertas" id="salud"></div>
     </div>
     <div class="panel vitals">
       <div class="rings">
@@ -364,6 +394,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
       <button data-p="atajos">Atajos</button>
       <button data-p="sistema">Sistema</button>
       <button data-p="ordenes">Órdenes</button>
+      <button data-p="ajustes">Ajustes</button>
       <button id="aibtn" aria-label="Asistente"><span></span></button>
     </nav>
     <div id="pages">
@@ -390,6 +421,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
       <section class="page grid" id="p-atajos"></section>
       <section class="page grid" id="p-sistema"></section>
       <section class="page" id="p-ordenes"><div class="panel traza" id="traza"><div class="empty">Aún no hay órdenes</div></div></section>
+      <section class="page" id="p-ajustes"><div class="panel setform" id="ajustes"><div class="empty">Cargando…</div></div></section>
     </div>
   </main>
 </div>
@@ -676,6 +708,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
     if (hist.cpu.length > HIST) { hist.cpu.shift(); hist.gpu.shift(); hist.down.shift(); hist.up.shift(); }
     drawChart();
     renderReminders(s);
+    renderSalud(s.salud);
     renderVoice(s.voice);
     lastState = s;
     if (mixRows.__master && Date.now() - mixRows.__master.touched > 1500 && s.volume !== null) setMixUI(mixRows.__master, s.volume, s.muted);
@@ -833,6 +866,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
     if (p === "audio") { loadAudio(); audioTimer = setInterval(function () { if (!saverOn && !document.hidden) loadAudio(); }, 2000); }
     clearInterval(trazaTimer);
     if (p === "ordenes") { loadTraza(); trazaTimer = setInterval(function () { if (!saverOn && !document.hidden) loadTraza(); }, 1000); }
+    if (p === "ajustes") loadAjustes();
     if (p === "juego") { if (!games || Date.now() - gamesAt > 300000) loadGames(); else layoutGames(); }
   }
   var tabBtns = $("tabs").querySelectorAll("button[data-p]");
@@ -843,7 +877,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
 
   // ---------- orders page ----------
   var ORD_STATE = { running: "EN CURSO", done: "HECHO", waiting: "ESPERA", stopped: "PARADO", failed: "FALLO", ignored: "IGNORADA" };
-  var ORD_SRC = { voice: "VOZ", panel: "PANEL", notice: "AVISO" };
+  var ORD_SRC = { voice: "VOZ", panel: "PANEL", notice: "AVISO", routine: "RUTINA" };
   var ORD_WHO = { reglas: "REGLAS", local: "LOCAL", claude: "CLAUDE" };
   var ORD_TIME = { transcripcion: "transcripción", cerebro: "cerebro", accion: "acción", voz: "voz", cerebro_y_accion: "cerebro y acción" };
   var ORD_END = { done: "terminado", closed: "ventana cerrada", pay: "ha llegado al pago (pagas tú)", risk: "espera tu sí (paso delicado)",
@@ -910,6 +944,138 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
       box.appendChild(card);
     }
     box.scrollTop = top;
+  }
+
+  // ---------- health warnings (a background service failing) ----------
+  var lastSalud = "";
+  function renderSalud(list) {
+    list = list || [];
+    var key = JSON.stringify(list), box = $("salud");
+    if (key === lastSalud) return;
+    lastSalud = key;
+    box.innerHTML = "";
+    list.forEach(function (a) {
+      var d = document.createElement("div"), mins = Math.round((a.down_for || 0) / 60);
+      d.textContent = "⚠ " + a.name + ": " + a.error + (mins >= 1 ? " (" + mins + " min)" : "");
+      d.title = "Se quita solo cuando vuelva a responder.";
+      box.appendChild(d);
+    });
+    box.className = list.length ? "on" : "";
+  }
+
+  // ---------- settings page ----------
+  var SET_FIELDS = [
+    { sec: "General" },
+    { k: "ciudad", label: "Ciudad para el tiempo", type: "text", ph: "Granada" },
+    { k: "wake_word", label: "Palabra de activación", type: "text", restart: true },
+    { k: "voice", label: "Escuchar la palabra de activación", type: "check" },
+    { k: "cortar_hablando", label: "Cortarme si hablo encima", type: "select", opts: [["no", "No"], ["auto", "Solo con cascos"], ["si", "Siempre"]] },
+    { k: "pc_voice", label: "Hablar por la voz del PC", type: "check" },
+    { k: "avisar_correo", label: "Avisarme del correo importante", type: "check" },
+    { k: "avisar_notificaciones", label: "Leer las notificaciones de Windows", type: "check" },
+    { sec: "Inteligencia" },
+    { k: "claude", label: "Usar Claude para lo que necesita internet", type: "check" },
+    { k: "claude_prearranque", label: "Preparar Claude al oír «Jarvis»", type: "check" },
+    { k: "local_model", label: "Modelo local (LM Studio)", type: "text", restart: true },
+    { k: "embedding_model", label: "Modelo de embeddings", type: "text", restart: true },
+    { k: "memoria_por_significado", label: "Buscar en la memoria por significado", type: "check" },
+    { k: "stt_precision", label: "Transcripción", type: "select", restart: true, opts: [["auto", "Automática"], ["fp32", "Precisión completa"], ["int8", "Comprimida"]] },
+    { k: "spotify_pc", label: "Poner Spotify en el PC", type: "check" }
+  ];
+  var setMsg = "", setMsgBad = false;
+
+  function loadAjustes() {
+    req("GET", "/api/settings", null, function (status, d) {
+      if (status === 401) { showLogin(true); return; }
+      if (status !== 200 || !d) { $("ajustes").innerHTML = '<div class="empty">No he podido cargar los ajustes.</div>'; return; }
+      renderAjustes(d);
+    });
+  }
+  function setEl(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined) e.textContent = txt; return e; }
+  function renderAjustes(d) {
+    var box = $("ajustes"); box.innerHTML = "";
+    var msg = setEl("div", "setmsg" + (setMsgBad ? " bad" : ""), setMsg);
+    msg.id = "set-msg";
+    box.appendChild(msg);
+    SET_FIELDS.forEach(function (f) {
+      if (f.sec) { box.appendChild(setEl("div", "seth", f.sec)); return; }
+      var row = setEl("label", "srow"), lab = setEl("span", "sl", f.label);
+      if (f.restart) lab.appendChild(setEl("em", "", "Se aplica al reiniciar"));
+      var inp;
+      if (f.type === "check") { inp = setEl("input"); inp.type = "checkbox"; inp.checked = !!d[f.k]; }
+      else if (f.type === "select") {
+        inp = setEl("select");
+        f.opts.forEach(function (o) { var op = setEl("option", "", o[1]); op.value = o[0]; if (d[f.k] === o[0]) op.selected = true; inp.appendChild(op); });
+      } else {
+        inp = setEl("input"); inp.type = "text"; inp.spellcheck = false; inp.autocomplete = "off";
+        inp.value = d[f.k] || ""; if (f.ph) inp.placeholder = f.ph;
+      }
+      inp.id = "set-" + f.k;
+      row.appendChild(lab); row.appendChild(inp);
+      box.appendChild(row);
+    });
+    // devices allowed into the panel
+    box.appendChild(setEl("div", "seth", "Seguridad"));
+    box.appendChild(setEl("div", "snote", "Dispositivos de la red que pueden abrir el panel (además de este PC)."));
+    var ips = setEl("div", "ips");
+    if (!(d.allowed_ips || []).length) ips.appendChild(setEl("span", "snote", "Ninguno: solo este PC."));
+    (d.allowed_ips || []).forEach(function (ip) {
+      var chip = setEl("span", "ip", ip), x = setEl("button", "", "✕");
+      x.title = "Quitar " + ip;
+      x.onclick = function () { postAjustes("remove_ip=" + encodeURIComponent(ip)); };
+      chip.appendChild(x); ips.appendChild(chip);
+    });
+    box.appendChild(ips);
+    var add = setEl("div", "ipadd"), ipIn = setEl("input"); ipIn.type = "text"; ipIn.id = "set-ip"; ipIn.placeholder = "192.168.1.50";
+    ipIn.setAttribute("inputmode", "decimal"); ipIn.autocomplete = "off";
+    var addBtn = setEl("button", "sbtn alt", "Añadir IP");
+    addBtn.onclick = function () { var v = ipIn.value.trim(); if (v) postAjustes("add_ip=" + encodeURIComponent(v)); };
+    add.appendChild(ipIn); add.appendChild(addBtn);
+    box.appendChild(add);
+    // PIN
+    var pinRow = setEl("div", "pinrow");
+    var pa = setEl("input"); pa.type = "password"; pa.id = "set-pin-actual"; pa.placeholder = "PIN actual"; pa.autocomplete = "off";
+    var pn = setEl("input"); pn.type = "password"; pn.id = "set-pin-nueva"; pn.placeholder = "PIN nuevo"; pn.autocomplete = "off";
+    pa.setAttribute("inputmode", "numeric"); pn.setAttribute("inputmode", "numeric");
+    pinRow.appendChild(pa); pinRow.appendChild(pn);
+    box.appendChild(setEl("div", "snote", "Cambiar el PIN cierra la sesión en los demás dispositivos."));
+    box.appendChild(pinRow);
+    // system
+    box.appendChild(setEl("div", "seth", "Sistema"));
+    var auto = setEl("label", "srow"), autoLab = setEl("span", "sl", "Arrancar con Windows");
+    autoLab.appendChild(setEl("em", "", "Al iniciar sesión, sin ventana de consola"));
+    var autoIn = setEl("input"); autoIn.type = "checkbox"; autoIn.id = "set-autostart"; autoIn.checked = !!d.autostart;
+    auto.appendChild(autoLab); auto.appendChild(autoIn); box.appendChild(auto);
+    box.appendChild(setEl("div", "snote", "Puerto del panel: " + (d.port || 8800) + " (se cambia en panel-config.json)."));
+    var save = setEl("button", "sbtn", "Guardar cambios");
+    save.onclick = saveAjustes; box.appendChild(save);
+  }
+  function postAjustes(body, okMsg) {
+    req("POST", "/api/settings", body, function (status, r) {
+      if (status === 401) { showLogin(true); return; }
+      if (status !== 200 || !r) { setMsg = (r && r.error) || "No he podido guardar."; setMsgBad = true; loadAjustes(); return; }
+      setMsg = okMsg || "Guardado."; setMsgBad = false;
+      renderAjustes(r.settings);
+      if (r.changed && r.changed.some(function (k) { return (r.settings.restart || []).indexOf(k) >= 0; })) {
+        $("set-msg").textContent += " Algunos cambios se aplican al reiniciar.";
+      }
+    });
+  }
+  function saveAjustes() {
+    var body = [];
+    SET_FIELDS.forEach(function (f) {
+      if (!f.k) return;
+      var el = $("set-" + f.k);
+      if (el) body.push(encodeURIComponent(f.k) + "=" + encodeURIComponent(f.type === "check" ? (el.checked ? "1" : "0") : el.value));
+    });
+    var auto = $("set-autostart");
+    if (auto) body.push("autostart=" + (auto.checked ? "1" : "0"));
+    var pn = $("set-pin-nueva"), pa = $("set-pin-actual");
+    if (pn && pn.value.trim()) {
+      body.push("pin_actual=" + encodeURIComponent(pa.value.trim()));
+      body.push("pin_nueva=" + encodeURIComponent(pn.value.trim()));
+    }
+    postAjustes(body.join("&"));
   }
 
   // ---------- audio page ----------

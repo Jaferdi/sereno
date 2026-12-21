@@ -18,6 +18,7 @@ NOT_CONFIGURED = ("El correo no está configurado: crea data/correo.json con tu 
 ERRORS = {"auth": "Gmail no me deja entrar: revisa la contraseña de aplicación.",
           "red": "No consigo conectar con Gmail ahora mismo.",
           "imap": "Gmail me ha contestado algo que no entiendo.",
+          "envio": "Gmail no me ha dejado enviar el correo.",
           "lento": "Gmail tarda demasiado en contestar; pregúntamelo en un minuto."}
 
 

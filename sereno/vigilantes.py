@@ -1,7 +1,7 @@
 """Background watchers: games, Windows notifications and mail."""
 import time
 
-from sereno import app
+from sereno import app, salud
 from sereno.acciones import buzon
 from sereno.servicios import correo, partida
 from sereno.windows import notificaciones
@@ -26,8 +26,10 @@ def watch_games():
                 app.VOICE._log("partida: " + change[1])
                 if app.CONFIG.get("voice", True):
                     app.VOICE.announce(change[1])
+            salud.SALUD.ok("games")
         except Exception as exc:
             app.VOICE._log("vigilancia de juegos: %s" % exc)
+            salud.SALUD.fail("games", exc)
         time.sleep(10)
 
 
@@ -47,8 +49,10 @@ def watch_notifications():
             if line:
                 app.VOICE._log("notificación: " + line)
                 app.VOICE.announce(line)
+            salud.SALUD.ok("notifications")
         except Exception as exc:
             app.VOICE._log("notificaciones: %s" % exc)
+            salud.SALUD.fail("notifications", exc)
             time.sleep(60)
 
 
@@ -64,6 +68,7 @@ def watch_mail():
             if time.time() >= next_fetch:
                 next_fetch = time.time() + 300
                 new = buzon.mail_refresh() or []
+                salud.SALUD.ok("mail")
             if app.CONFIG.get("private") or not app.CONFIG.get("voice", True) or not app.CONFIG.get("avisar_correo", True):
                 held.clear()
                 continue
@@ -81,3 +86,4 @@ def watch_mail():
             app.VOICE.announce(line)
         except Exception as exc:
             app.VOICE._log("correo: %s" % exc)
+            salud.SALUD.fail("mail", correo.ERRORS.get(getattr(exc, "kind", ""), exc))

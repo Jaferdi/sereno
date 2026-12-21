@@ -29,6 +29,11 @@ Herramientas:
 - microfono: silenciar = true, false o null para alternar. Es lo que usas para "silencia/apaga/quita el micro".
 - modo_privado: solo si dice "modo privado" o que dejes de escucharle; silenciar = true para activarlo (apaga el micrófono y dejas de oír hasta que lo quite desde el panel), false para quitarlo.
 - recordatorio: también para temporizadores y alarmas. Usa segundos (dentro de cuánto) o hora ("HH:MM" en 24 h si dice una hora concreta: "a las 7 y media" = "07:30", "a las 8 de la tarde" = "20:00"; si no dice mañana o tarde deja la hora tal cual y el panel elige la próxima), y texto (qué recordarle, corto; "Alarma" o "Se acabó el tiempo" si no dice nada).
+- rutina: una orden que se repite a una hora fija ("todos los días a las 8 dame el briefing", "cada viernes a las 6 pon la música"). hora = "HH:MM" en 24 h (sin "de la tarde" se toma tal cual: "a las 8" = "08:00"); dias = null para todos los días, o "entre semana", "fin de semana", o los días ("lunes, miércoles y viernes"); texto = la orden a ejecutar tal cual se diría ("buenos días" para el briefing). Deja "respuesta" vacía: el panel dice cuándo queda.
+- listar_rutinas: las rutinas programadas. Deja "respuesta" vacía: el panel las lee.
+- cancelar_rutinas: borra todas las rutinas (o las de una hora si la orden la nombra).
+- responder_correo: responde por correo (Gmail) a alguien que te ha escrito, con el mensaje ya redactado por ti. destinatario = su nombre tal cual lo dice o su dirección; texto = el mensaje. Úsalo solo si pide responder a un correo o a una persona que le ha escrito por correo (no WhatsApp). El panel pregunta antes de enviarlo. Deja "respuesta" vacía.
+- historial: las últimas órdenes que te ha pedido, con la hora y cómo acabaron. Úsalo cuando pregunte qué te pidió hoy o ayer. que = hoy | ayer | null (todas las recientes). Deja "respuesta" vacía: el panel las lee.
 - cancelar_recordatorios: borra todos los recordatorios.
 - crear_evento: apunta un evento en su calendario ("apúntame el dentista el martes a las 5", "el viernes cena con Ana"). texto = qué es, corto y con mayúscula ("Dentista", "Cena con Ana"); fecha = el día tal como lo dice ("mañana", "el martes", "el 22 de diciembre"); hora = "HH:MM" en 24 h o null si no dice hora (evento de todo el día). El panel pregunta antes de apuntarlo. Deja "respuesta" vacía.
 - discord: accion = microfono (silenciar o quitar el silencio de su micro en Discord: "silénciame en Discord", "quita el silencio del Discord", "actívame el micro en Discord") | ensordecer (dejar de oír, o volver a oír, a los demás en Discord: "ensordéceme"). Las dos son interruptores: la misma acción lo pone y lo quita.
@@ -60,13 +65,14 @@ FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", 
               "abrir_programa"]
 FIXED_TOOLS = ["volumen_general", "musica", "poner_musica", "poner_video", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
                "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches", "recordar",
-               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias", "crear_evento", "discord", "en_pantalla"] + FILE_TOOLS
+               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias", "crear_evento", "discord", "en_pantalla",
+               "rutina", "listar_rutinas", "cancelar_rutinas", "responder_correo", "historial"] + FILE_TOOLS
 DISCORD_ACTIONS = ["microfono", "ensordecer"]
 WINDOW_ACTIONS = ["minimizar_todo", "restaurar_todo", "cerrar", "minimizar", "maximizar", "enfocar"]
 MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"]
 # Tools whose output carries information the user asked for, so it is spoken even when Claude wrote a reply.
 SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo", "poner_musica", "poner_video", "notificaciones",
-                "correo", "tiempo", "buenos_dias", "crear_evento", "en_pantalla"}
+                "correo", "tiempo", "buenos_dias", "crear_evento", "en_pantalla", "listar_rutinas", "historial"}
 # Tools whose result is seen on screen: done without a word unless something fails or waits for a yes.
 QUIET_TOOLS = {"abrir_web", "buscar", "abrir_programa", "abrir_ruta"}
 
@@ -110,9 +116,11 @@ def build_schema(ctx):
         "ruta": _null_or({"type": "string"}),
         "destino": _null_or({"type": "string"}),
         "nombre": _null_or({"type": "string"}),
+        "destinatario": _null_or({"type": "string"}),
+        "dias": _null_or({"type": "string"}),
         "tipo": _null_or({"type": "string", "enum": MEMORY_KINDS}),
         "que": _null_or({"type": "string", "enum": ["cancion", "artista", "album", "lista", "video", "ultimo_video",
-                                                    "hoy", "manana",
+                                                    "hoy", "manana", "ayer",
                                                     "resumen", "candidaturas"]}),
     }
     for field, values in choices.items():
@@ -167,6 +175,8 @@ TOOL_FIELDS = {
     "abrir_ruta": ["ruta"], "listar_carpeta": ["ruta"], "mover": ["ruta", "destino"], "papelera": ["ruta"],
     "buscar_archivo": ["nombre"], "abrir_programa": ["nombre"], "salida_audio": ["dispositivo"],
     "volumen_app": ["app", "nivel", "cambio", "silenciar"], "lanzar_juego": ["juego"], "boton_panel": ["id"],
+    "rutina": ["hora", "dias", "texto"], "listar_rutinas": [], "cancelar_rutinas": [],
+    "responder_correo": ["destinatario", "texto"], "historial": [("que", ["hoy", "ayer"])],
 }
 
 
@@ -187,7 +197,8 @@ def build_schema_local(ctx):
 
 
 # Tools where leaving every field null still means something (toggle the mic, shut down in 15 s, the user's city).
-EMPTY_OK = {"microfono", "modo_privado", "buenas_noches", "tiempo", "correo"}
+EMPTY_OK = {"microfono", "modo_privado", "buenas_noches", "tiempo", "correo", "listar_rutinas", "cancelar_rutinas",
+            "historial"}
 
 
 # Words of pure small talk. Not "vale", "ok" or "sí" (they answer a confirmation), nor "noches" or "días" (routines).
@@ -370,6 +381,32 @@ def to_intent(name, args, ctx, now=None):
         return {"do": "applications" if args.get("que") == "candidaturas" else "mail"}
     if name == "crear_evento":
         return event_intent(args, ctx, now or datetime.datetime.now())
+    if name == "rutina":
+        from sereno.servicios import rutinas
+        at = re.match(r"^\s*(\d{1,2})(?:[:.h ](\d{1,2}))?\s*$", args.get("hora") or "")
+        if not at:
+            raise ValueError("rutina sin hora")
+        when = rutinas.valid_time("%d:%02d" % (int(at.group(1)), int(at.group(2) or 0)))
+        days = rutinas.parse_days(args.get("dias")) if args.get("dias") else None
+        text = (args.get("texto") or "").strip()
+        if not text:
+            raise ValueError("rutina sin orden")
+        order = "buenos días" if reglas.ROUTINE_ORDER.search(reglas.norm(text)) else text[:300]
+        item = {"time": when, "days": days, "text": order}
+        return {"do": "routine_add", "time": when, "days": days, "text": order,
+                "say": "Vale: %s." % rutinas.describe(item)}
+    if name == "listar_rutinas":
+        return {"do": "routines"}
+    if name == "cancelar_rutinas":
+        return {"do": "cancel_routines", "time": reglas.clock_hhmm(reglas.clean(ctx.get("order") or ""))}
+    if name == "responder_correo":
+        to, body = (args.get("destinatario") or "").strip(), (args.get("texto") or "").strip()
+        if not to or not body:
+            raise ValueError("correo sin destinatario o sin texto")
+        return {"do": "reply_mail", "destinatario": to[:120], "texto": body[:1500],
+                "confirm": "¿Envío un correo a %s con «%s»?" % (to, body[:120])}
+    if name == "historial":
+        return {"do": "history", "day": args.get("que") if args.get("que") in ("hoy", "ayer") else None}
     if name == "discord":
         return {"do": "action", "id": "discorddeafen" if args.get("accion") == "ensordecer" else "discordmute",
                 "say": "Hecho."}

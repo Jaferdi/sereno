@@ -49,5 +49,10 @@
  {"frase": "este tema me encanta", "acciones": [], "respuesta": "A mí también me gusta."},
  {"frase": "qué alto habla este hombre", "acciones": [], "respuesta": ""},
  {"frase": "estado del juego en el servidor", "acciones": [], "respuesta": ""},
- {"frase": "no hagas nada déjalo así", "acciones": [], "respuesta": "Vale."}
+ {"frase": "no hagas nada déjalo así", "acciones": [], "respuesta": "Vale."},
+ {"frase": "todos los días a las ocho dame el briefing", "acciones": [{"herramienta": "rutina", "hora": "08:00", "dias": null, "texto": "buenos días"}]},
+ {"frase": "cada viernes a las seis de la tarde pon música", "acciones": [{"herramienta": "rutina", "hora": "18:00", "dias": "viernes", "texto": "pon música"}]},
+ {"frase": "enséñame las rutinas que tengo", "acciones": [{"herramienta": "listar_rutinas"}]},
+ {"frase": "qué te pedí ayer", "acciones": [{"herramienta": "historial", "que": "ayer"}]},
+ {"frase": "contéstale a Marta que mañana lo miro", "acciones": [{"herramienta": "responder_correo", "destinatario": "Marta", "texto": "Hola Marta, mañana lo miro. Un saludo."}]}
 ]

@@ -3,13 +3,17 @@
 An order starts where it comes in (voz/puente.py for the voice, asistente/ordenes.py for the panel and the MCP) and the
 rest of Sereno adds what it does: who decided (rules, local model or Claude) and with which tools, each action with its
 arguments, each step of an on-screen task and where and why it stopped, errors, and what Jarvis said later on his own.
-In memory and bounded; the lines worth reading later also go to voz.log. Reach it as traza.TRACE (never import TRACE
-by name) so the tests can swap it."""
+In memory and bounded; the lines worth reading later also go to voz.log. If a path is given (app.setup points it at
+data/ordenes.jsonl), the orders are also saved there so the page and «¿qué te pedí ayer?» survive a restart. Reach it
+as traza.TRACE (never import TRACE by name) so the tests can swap it."""
 import contextlib
+import json
+import os
 import threading
 import time
 
-KEEP = 15  # orders kept
+KEEP = 15  # orders shown
+HISTORY = 200  # orders remembered (and saved to disk), for the voice history
 EVENTS = 60  # events kept per order; the oldest go first
 TEXT = 200  # characters kept of any text
 SKIP = ("do", "herramienta", "say", "history", "hwnd", "approved")  # not arguments, or too long to show
@@ -42,7 +46,7 @@ def _voice_log(line):
 
 
 class Trace:
-    def __init__(self, keep=KEEP, events=EVENTS, log=None, clock=time.time):
+    def __init__(self, keep=KEEP, events=EVENTS, log=None, clock=time.time, path=None):
         self.keep = keep
         self.events = events
         self.log = log
@@ -50,8 +54,72 @@ class Trace:
         self.lock = threading.Lock()
         self.local = threading.local()
         self.orders = []  # oldest first
+        self.order_log = []  # the last HISTORY orders, finished or not, the same dicts as orders plus the older ones
+        self.path = None
         self.seq = 0
         self.next_id = 1
+        if path:
+            self.configure(path)
+
+    def configure(self, path):
+        """Saves the orders to `path` from now on and loads the ones saved there by a previous run."""
+        with self.lock:
+            self.path, self.orders, self.order_log = path, [], []
+            self.seq, self.next_id = 0, 1
+            self.local.order = None
+            self._load()
+
+    def _load(self):
+        """Reads the saved orders, oldest first. A broken line is skipped: losing the history is not losing the panel.
+        Call with the lock held."""
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                lines = f.read().splitlines()[-HISTORY:]
+        except OSError:
+            return
+        records = []
+        for line in lines:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or not isinstance(rec.get("id"), int) or not isinstance(rec.get("at"), (int, float)) \
+                    or not isinstance(rec.get("text"), str):
+                continue
+            o = self._new(rec.get("text", ""), rec.get("source", "panel"), rec.get("heard") or ())
+            o["id"], o["at"] = rec["id"], rec["at"]
+            o["who"] = rec.get("who") or ""
+            o["reply"] = rec.get("reply") or ""
+            o["times"] = dict(rec.get("times") or {})
+            o["tasks"], o["dropped"] = int(rec.get("tasks") or 0), int(rec.get("dropped") or 0)
+            o["events"] = [{"t": e.get("t", 0), "kind": e["kind"], "text": str(e.get("text", "")),
+                            "data": dict(e.get("data") or {})}
+                           for e in rec.get("events") or [] if isinstance(e, dict) and "kind" in e]
+            o["finished"], o["ok"], o["confirm"] = True, rec.get("ok") is not False, bool(rec.get("confirm"))
+            o["end"], o["fixed"] = rec.get("end"), rec.get("fixed")
+            o["tasks"] = 0  # a task that was running when the panel stopped is not coming back
+            records.append(o)
+        self.order_log = records[-HISTORY:]
+        self.orders = records[-self.keep:]  # a slice: dicts are shared with order_log on purpose
+        self.next_id = max([r["id"] for r in records] + [0]) + 1
+        self.seq = 1 if records else 0
+
+    def _persist(self, o):
+        """Adds or updates the order in order_log and in the file. Call with the lock held."""
+        if not any(r is o or r["id"] == o["id"] for r in self.order_log):
+            self.order_log.append(o)
+            del self.order_log[:max(0, len(self.order_log) - HISTORY)]
+        if not self.path:
+            return
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                for rec in self.order_log:
+                    f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+            os.replace(tmp, self.path)
+        except (OSError, TypeError, ValueError):
+            pass  # the history is a convenience: never break an order because it could not be saved
 
     def _get(self, order):
         """The order for an explicit id, else this thread's current one, else None. Call with the lock held."""
@@ -138,6 +206,8 @@ class Trace:
             self._event(o, kind, text, data)
             if kind == "decision" and data.get("who") and not o["who"]:
                 o["who"] = data["who"]
+            if o["finished"]:  # a notice, or a late event of an order that already ended
+                self._persist(o)
             line = self._line(kind, short(text), data)
         self._write(line)
         return True
@@ -166,6 +236,7 @@ class Trace:
             if getattr(self.local, "order", None) == o["id"]:
                 self.local.order = None
             self.seq += 1
+            self._persist(o)
             if o["source"] != "voice":
                 line = "orden (%s): %s | respuesta: %s" % (o["source"], o["text"], o["reply"])
         self._write(line)
@@ -189,6 +260,7 @@ class Trace:
             o["end"] = why
             data = {"why": why}
             self._event(o, "end", say, data)
+            self._persist(o)  # the steps and the end of an on-screen task arrive after the order itself finished
             line = self._line("end", short(say), data)
         self._write(line)
 
@@ -198,6 +270,27 @@ class Trace:
             o["finished"] = True
             o["fixed"] = "ignored"
             self._event(o, "note", why, {})
+            self._persist(o)
+
+    def recent(self, day=None, limit=5):
+        """The last orders for «¿qué te pedí ayer?»: [{at, text, state, reply}], newest first. day: "hoy" or "ayer"
+        (local dates), None for any recent one. Notices and ignored orders are left out."""
+        now = self.clock()
+        today = time.localtime(now)[:3]
+        yesterday = time.localtime(now - 86400)[:3]
+        with self.lock:
+            out = []
+            for o in reversed(self.order_log):
+                if o["source"] == "notice" or not o["text"] or o.get("fixed") == "ignored":
+                    continue
+                if day in ("hoy", "ayer"):
+                    date = time.localtime(o["at"])[:3]
+                    if date != (today if day == "hoy" else yesterday):
+                        continue
+                out.append({"at": o["at"], "text": o["text"], "state": self._state(o), "reply": o["reply"]})
+                if len(out) >= limit:
+                    break
+            return out
 
     def _state(self, o):
         if o["fixed"]:

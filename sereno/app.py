@@ -20,6 +20,7 @@ MAIL = None  # servicios.correo.Mailbox
 CALENDAR = None  # servicios.calendario.Calendar (iCloud)
 GOOGLE_CALENDAR = None  # servicios.calendario_google.GoogleCalendar
 REMINDERS = None  # servicios.recordatorios.Reminders
+ROUTINES = None  # servicios.rutinas.Routines: orders that repeat every day (or some days) at a fixed time
 SPOTIFY = None  # servicios.musica.Spotify
 VOICE = None  # voz.puente.Voice
 BRAIN = None  # asistente.cerebro.Brain
@@ -30,12 +31,12 @@ STATS = None  # windows.monitor.Stats
 
 def setup(data_dir=None, config=None):
     """Builds the shared state. data_dir/config point data/ and panel-config.json elsewhere (the tests)."""
-    global CONFIG, GAME, SESSIONS, MAIL, CALENDAR, GOOGLE_CALENDAR, REMINDERS, SPOTIFY, VOICE, BRAIN
+    global CONFIG, GAME, SESSIONS, MAIL, CALENDAR, GOOGLE_CALENDAR, REMINDERS, ROUTINES, SPOTIFY, VOICE, BRAIN
     from sereno import config as configuracion
-    from sereno import acciones
+    from sereno import acciones, salud, traza
     from sereno.acciones import confirmar
     from sereno.asistente import cerebro, ejemplos, llm, memoria
-    from sereno.servicios import calendario, calendario_google, correo, musica, partida, recordatorios, uso
+    from sereno.servicios import calendario, calendario_google, correo, musica, partida, recordatorios, rutinas, uso
     from sereno.voz import puente
 
     rutas.use(data_dir, config)
@@ -51,7 +52,10 @@ def setup(data_dir=None, config=None):
         rutas.data("google.json"), "http://127.0.0.1:%d/google/callback" % CONFIG.get("port", 8800),
         calendar=CONFIG.get("google_calendario", "primary"))
     REMINDERS = recordatorios.Reminders(on_fire=puente.ring_alarm, path=rutas.data("recordatorios.json"))
+    ROUTINES = rutinas.Routines(on_fire=run_routine, path=rutas.data("rutinas.json"))
     VOICE = puente.Voice()
+    traza.TRACE.configure(rutas.data("ordenes.jsonl"))
+    salud.SALUD = salud.Health(notify=announce_health)
     BRAIN = cerebro.Brain(CONFIG.get("claude_model", "claude-haiku-5-5"), acciones.run,
                           confirmar.park_intent, confirmar.confirm_pending, VOICE._log, rutas.data("claude-cwd"),
                           memory=memoria.Memory(rutas.data("memoria.db"), embed=llm.Embedder(
@@ -64,6 +68,22 @@ def setup(data_dir=None, config=None):
     SPOTIFY = musica.Spotify(rutas.data("spotify.json"),
                              "http://127.0.0.1:%d/spotify/callback" % CONFIG.get("port", 8800),
                              prefer_pc=lambda: CONFIG.get("spotify_pc", True), can_open=lambda: not GAME.on)
+
+
+def announce_health(source, text):
+    """SALUD's hook: a repeated failure of a background service is said once, if the voice is welcome right now."""
+    if VOICE and CONFIG.get("voice", True) and not CONFIG.get("private") and not GAME.on:
+        VOICE.announce(text)
+
+
+def run_routine(item):
+    """ROUTINES' hook: runs the routine's order through the same path as a spoken one and says the reply."""
+    if CONFIG.get("private") or not CONFIG.get("voice", True) or GAME.on:
+        return
+    from sereno.asistente import ordenes
+    result = ordenes.ask(item["text"], source="routine")
+    if result.get("reply"):
+        VOICE.announce(result["reply"], confirm=result.get("confirm"))
 
 
 def allow_device(flag, ip):
@@ -93,6 +113,7 @@ def main(argv=None):
     MEDIA = multimedia.MediaWatcher()
     STATS = monitor.Stats()
     VOICE.start()
+    ROUTINES.start()
     for watcher in (vigilantes.watch_games, vigilantes.watch_notifications, vigilantes.watch_mail):
         threading.Thread(target=watcher, daemon=True).start()
     servidor.serve(int(CONFIG["port"]))

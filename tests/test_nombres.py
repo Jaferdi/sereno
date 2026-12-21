@@ -77,7 +77,8 @@ class LearnTest(unittest.TestCase):
         nombres.learn(["Wallpaper Engine"], self.names, self.synth, self.recognize, busy=lambda: False, pause=0)
         self.assertEqual(self.names.correct("abre white paper en cine"), "abre Wallpaper Engine")
         self.assertEqual(len(self.said), len(nombres.VOICES))
-        stored = json.load(open(self.names.path, encoding="utf-8"))
+        with open(self.names.path, encoding="utf-8") as f:
+            stored = json.load(f)
         self.assertIn("Wallpaper Engine", stored)
 
     def test_names_already_learnt_are_skipped(self):

@@ -38,13 +38,13 @@ def situation():
     return line + "; " + game if game else line
 
 
-def ask(text, token="", alts=(), on_sentence=None):
+def ask(text, token="", alts=(), on_sentence=None, source="panel"):
     """The reply to an order (typed, said or a confirmation token): {"reply", "ok", "confirm"?, ...}.
     on_sentence(text): the voice, to say a reply with no actions while the brain is still writing it; "spoken" in
-    the result is what was already said that way."""
+    the result is what was already said that way. source: "panel" (the panel or the MCP), "routine"... for the trace."""
     own = traza.TRACE.current() is None  # the voice starts its own order; the panel and the MCP come straight here
     if own:
-        traza.TRACE.start(text[:500] if not token else "(confirmación desde el panel)", "panel")
+        traza.TRACE.start(text[:500] if not token else "(confirmación desde el %s)" % source, source)
     started = time.time()
     try:
         result = _ask(text, token, alts, on_sentence)

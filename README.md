@@ -16,7 +16,10 @@ llama diciendo «Jarvis».
 - **Briefing de buenos días:** el tiempo, la agenda de hoy por horas, lo que se quedó pendiente ayer y el correo importante.
 - **Correo de Gmail en solo lectura:** primero dice lo que importa y del resto solo da la cuenta. Detecta los rechazos
   aunque vengan disfrazados («sin embargo…», «no disponemos de vacantes») y lleva el seguimiento de tus candidaturas.
-  Usa IMAP con `BODY.PEEK`, así que no marca nada como leído.
+  Usa IMAP con `BODY.PEEK`, así que no marca nada como leído. Si le pides contestar a alguien, redacta la respuesta y
+  **siempre pregunta antes de enviarla** (SMTP con la misma contraseña de aplicación).
+- **Rutinas:** «todos los días a las 8 dame el briefing» o «de lunes a viernes a las 7 y media buenos días». Se repiten
+  a su hora y se pueden ver y borrar por voz. También puede decirte qué órdenes le pediste hoy o ayer.
 - **Modo partida:** detecta el juego, libera la VRAM, se guarda los avisos hasta que acabas y te resume la sesión por voz.
 - **Música y vídeo:** pone en Spotify una canción, un artista o una lista tuya por su nombre, y el último vídeo de un
   canal de YouTube.
@@ -25,6 +28,8 @@ llama diciendo «Jarvis».
   pestañas y campos de la ventana con UI Automation y los pulsa sin mover tu ratón. Los mensajes los envía sin
   preguntar; antes de borrar, comprar, cerrar o llamar, sí pregunta. Nunca lee ni rellena contraseñas. La idea viene de Freefall.
 - **Panel web y tablet:** botones, estado y conversación desde el móvil o una tablet de la red local, protegidos con PIN.
+  Incluye **Órdenes** (qué pasó con cada orden, paso a paso, y los avisos del fondo si algo falla) y **Ajustes** (ciudad,
+  voz, modelos, avisos, dispositivos permitidos, PIN y arrancar con Windows sin editar el JSON a mano).
 
 ## Cómo funciona
 
@@ -60,7 +65,7 @@ Desde que acabas de hablar hasta que la orden llega al cerebro pasan 1,4 s de me
 viene de empezar a transcribir en la pausa final, sin esperar a que se cierre la grabación. Se midió con 8 órdenes de
 voz sintética y el PC en reposo. Con el PC ocupado, las cifras fueron 2,8 s frente a 3,7 s.
 
-También se mide cuántos FPS le quita a un juego tener el asistente encendido. Además hay 224 tests unitarios:
+También se mide cuántos FPS le quita a un juego tener el asistente encendido. Además hay 551 tests unitarios:
 
 ```
 python -m unittest discover -s tests
@@ -68,9 +73,15 @@ python -m unittest discover -s tests
 
 ## El panel
 
-El panel se abre en el navegador del PC, o en una tablet o un móvil de tu red, y tiene cinco pestañas: música, audio,
-juegos, atajos y sistema. A la izquierda va siempre el estado del PC: CPU, RAM, GPU, red y temperaturas. El botón
-redondo de arriba abre el asistente, para escribirle o hablarle.
+El panel se abre en el navegador del PC, o en una tablet o un móvil de tu red, y tiene siete pestañas: música, audio,
+juegos, atajos, sistema, órdenes y ajustes. A la izquierda va siempre el estado del PC: CPU, RAM, GPU, red y
+temperaturas, además de un aviso si el correo o la vigilancia de fondo llevan un rato fallando. El botón redondo de
+arriba abre el asistente, para escribirle o hablarle.
+
+En **Órdenes** se ve cada orden con lo que oyó el micrófono, quién decidió (reglas, modelo local o Claude), cada paso
+de una tarea en pantalla, los tiempos y el resultado; se guardan en `data/ordenes.jsonl`, así que siguen ahí tras
+reiniciar. En **Ajustes** se cambian sin tocar el JSON la ciudad, la palabra de activación, la voz, los avisos, los
+modelos, la memoria, los dispositivos autorizados, el PIN y el arranque con Windows.
 
 | Sistema | Asistente |
 | --- | --- |
@@ -121,7 +132,9 @@ Si prefieres hacerlo paso a paso:
    | `models/parakeet/` o `models/parakeet-fp32/` | Transcripción (Parakeet TDT 0.6B v3). La versión comprimida (~670 MB) solo en procesadores con VNNI (Ryzen 7000 o posterior, Intel de 11.ª generación o posterior); en el resto, la de precisión completa (~2,5 GB), porque la comprimida transcribe mal en ellos | Se descarga sola la primera vez, la que toque |
    | `models/whisper/` | Transcripción de respaldo (faster-whisper small), solo si Parakeet no carga | Se descarga sola si hace falta |
 
-4. **Crea tu configuración:** copia `panel-config.example.json` como `panel-config.json` y cambia como mínimo:
+4. **Crea tu configuración:** copia `panel-config.example.json` como `panel-config.json` y cambia como mínimo lo
+   siguiente (la ciudad, la voz, los modelos, los avisos, las IP permitidas, el PIN y el arranque con Windows también
+   se cambian luego desde la pestaña **Ajustes** del panel):
 
    | Clave | Para qué |
    | --- | --- |
@@ -169,8 +182,11 @@ Si prefieres hacerlo paso a paso:
 - **Claude Code u otros agentes (MCP):** `claude mcp add sereno -s user -- python C:\ruta\PanelEscritorio\mcp_sereno.py`.
   Les da tres herramientas: `orden` (como si se lo dijeras), `estado` (cómo va el PC) y `decir` (lo dice en voz
   alta). Necesita el panel en marcha. Lo que pide confirmación, como apagar, no se ejecuta desde un agente.
-- **Tablet o móvil:** permite su IP con `python server.py --permitir 192.168.1.50` y abre
-  `http://IP-DEL-PC:8800` desde el dispositivo.
+- **Tablet o móvil:** permite su IP con `python server.py --permitir 192.168.1.50` (o desde Ajustes → Seguridad) y
+  abre `http://IP-DEL-PC:8800` desde el dispositivo. El panel viaja sin cifrar por la red local: úsalo en una red de
+  confianza. Los intentos de PIN fallidos se cuentan por dispositivo, así que uno ajeno no te deja fuera.
+- **Arrancar con Windows:** activa «Arrancar con Windows» en Ajustes → Sistema. Crea un acceso directo en la carpeta
+  Inicio que lanza el panel con `pythonw` (sin consola); desactívalo desde el mismo sitio si quieres quitarlo.
 
 ## Qué le puedes decir
 
@@ -179,16 +195,17 @@ Empieza con «Jarvis» y después la orden. Si te está respondiendo y quieres c
 | Para | Ejemplos |
 | --- | --- |
 | Empezar el día | «Buenos días», «¿qué tengo hoy?» |
-| Correo | «¿Tengo correo?», «¿me ha contestado alguna empresa?», «¿cómo van mis candidaturas?» |
+| Correo | «¿Tengo correo?», «¿me ha contestado alguna empresa?», «¿cómo van mis candidaturas?», «responde a Marta que mañana lo miro» (pregunta antes de enviar) |
 | Música y vídeo | «Pon Aitana», «pon mi lista del gimnasio», «pon el último vídeo de un canal» |
 | El tiempo | «¿Qué tiempo hace?», «¿va a llover mañana en Sevilla?» |
 | Recordatorios | «Avísame en 20 minutos de sacar la ropa», «pon una alarma a las 7 y media» |
+| Rutinas | «Todos los días a las 8 dame el briefing», «de lunes a viernes a las 7 y media buenos días», «¿qué rutinas tengo?», «cancela las rutinas» |
 | Calendario | «Apúntame el dentista el martes a las 5», «el viernes cena con Ana» |
 | Discord | «Silénciame en Discord», «ensordéceme» |
 | El PC | «Sube el volumen», «cierra Discord», «minimiza todo», «¿cómo va el PC?» |
 | Manejar un programa | «En Configuración ve a Bluetooth», «en Discord abre los mensajes con Jaime», «en Steam lanza Slay the Spire 2», «abre una pestaña nueva y busca el tiempo en Madrid» |
 | Archivos | «Busca el PDF del contrato», «¿qué hay en Descargas?» |
-| Memoria | «Recuerda que juego los martes», «olvida eso» |
+| Memoria | «Recuerda que juego los martes», «olvida eso», «¿qué te pedí ayer?» |
 | Irse a dormir | «Buenas noches»: pregunta si apaga el PC y te deja 15 s para cancelar |
 
 Mientras juegas, Sereno libera la GPU, guarda los avisos para el final de la partida y luego te resume la sesión.
@@ -202,8 +219,9 @@ Cada orden sigue este camino:
 2. **Transcribir.** Parakeet pasa a texto lo que dices y comprueba que de verdad dijiste «Jarvis». Así evita que se
    despierte con la tele. Los nombres de tus programas y juegos se corrigen con lo que Sereno aprendió solo, diciéndolos
    con sus voces sintéticas (`data/nombres.json`). Si no saca nada, Silero comprueba que haya alguien hablando y no solo ruido.
-3. **Decidir.** El cerebro manda la frase a qwen con la lista de herramientas, y qwen devuelve en JSON qué hacer y con
-   qué datos. Si qwen no está disponible, decide con reglas; si hace falta internet, se lo pregunta a Claude.
+3. **Decidir.** El cerebro manda la frase al modelo local (Nemotron Bolt por defecto, o el que pongas en
+   `local_model`) con la lista de herramientas, y devuelve en JSON qué hacer y con qué datos. Si el modelo local no está
+   disponible, decide con reglas; si hace falta internet, se lo pregunta a Claude.
 4. **Hacer y responder.** El panel ejecuta la acción y Kokoro dice la respuesta frase a frase: la primera suena mientras
    prepara el resto. Si la respuesta no lleva acciones (una pregunta, algo de internet), empieza a hablar mientras el
    modelo aún la está escribiendo. Las órdenes claras, como «sube el volumen» o «qué hora es», se saltan el modelo.
@@ -216,6 +234,9 @@ El código está en el paquete `sereno/`, ordenado por lo que hace. En la raíz 
 sereno/
 ├── app.py              Arranque: crea el estado compartido (config, voz, cerebro...) y lo pone en marcha
 ├── config.py           panel-config.json, botones por defecto y quién puede entrar al panel (IP, nombres)
+├── ajustes.py          Qué se cambia desde la pestaña Ajustes del panel y con qué validación
+├── salud.py            Fallos de los servicios de fondo (correo, juegos, notificaciones) para el panel
+├── traza.py            Qué pasó con cada orden (en memoria y en data/ordenes.jsonl)
 ├── rutas.py            Dónde están data/, models/, la config y la web
 ├── vigilantes.py       Hilos de fondo: juegos, notificaciones y correo
 ├── mcp.py              Servidor MCP para que Claude Code u otros agentes usen Sereno
@@ -227,6 +248,7 @@ sereno/
 │   ├── llm.py          LM Studio y dónde está el programa de Claude
 │   ├── frases.py       Qué significa un «sí», un «no» o una pregunta
 │   ├── memoria.py      Lo que le pides que recuerde, en SQLite
+│   ├── ejemplos.py     Ejemplos para el modelo local elegidos por significado en cada orden (ejemplos.json)
 │   ├── nombres.py      Nombres de tus programas, juegos y webs aprendidos con voces sintéticas
 │   └── laboratorio.py  Pruebas que se hace solo mientras no estás
 ├── acciones/           Lo que sabe hacer: una función por tipo de orden, registrada con @action
@@ -242,10 +264,12 @@ sereno/
 │   ├── habla.py        La voz con Kokoro, frase a frase
 │   └── puente.py       Une micrófono, cerebro y voces (la del PC y la del móvil)
 ├── windows/            El PC: audio, teclado, procesos, ventanas, pantalla (el agente, uia.py y objetivo.py), archivos,
-│                       notificaciones, lo que suena (media.ps1) y el estado (CPU, GPU, temperaturas)
-├── servicios/          Fuera del PC: correo/ (Gmail: imap, clasificación, análisis, empresas, candidaturas,
-│                       textos), agenda (ICS), calendario (iCloud), música (Spotify y YouTube), el tiempo
-│                       (Open-Meteo), recordatorios, partidas, juegos (Steam y Epic) y uso de los botones
+│                       notificaciones, arranque con Windows (arranque.py), lo que suena (media.ps1) y el estado
+│                       (CPU, GPU, temperaturas)
+├── servicios/          Fuera del PC: correo/ (Gmail: imap, envío por SMTP, clasificación, análisis, empresas,
+│                       candidaturas, textos), agenda (ICS), calendario (iCloud), música (Spotify y YouTube), el tiempo
+│                       (Open-Meteo), recordatorios, rutinas programadas, partidas, juegos (Steam y Epic) y uso de
+│                       los botones
 └── panel/
     ├── servidor.py     Servidor web: la página, su API con PIN y cookie, y enlazar Spotify
     └── web/            La página del panel y la de la tablet
@@ -276,5 +300,8 @@ deshacer, se registra con `confirm=True` y pedirá tu «sí» antes de ejecutars
 - El audio y los correos se procesan en tu PC.
 - A Claude solo le llega el texto de la orden y el contexto que necesita, y solo cuando hace falta internet o mientras juegas. Nunca el audio ni tus correos.
 - Cuando le pides manejar un programa, Claude recibe los nombres y textos de los controles de esa ventana, sin
-  capturas de pantalla y sin el contenido de los campos de contraseña. Decide Claude y no el modelo local porque qwen3.5:9b, al pedirle «busca modo oscuro» en Configuración, aplicó el tema oscuro las dos veces que se probó.
+  capturas de pantalla y sin el contenido de los campos de contraseña. Decide Claude y no el modelo local porque
+  qwen3.5:9b, al pedirle «busca modo oscuro» en Configuración, aplicó el tema oscuro las dos veces que se probó.
+- Las rutinas, las órdenes recientes (`data/ordenes.jsonl`) y los ajustes se guardan en tu PC.
+- Al responder a un correo, el texto que redacta Jarvis solo sale de tu PC después de que digas «sí».
 - `data/`, `panel-config.json` y `models/` están en `.gitignore`.

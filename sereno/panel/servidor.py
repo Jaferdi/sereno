@@ -11,14 +11,15 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from sereno import app, config, rutas, traza
+from sereno import ajustes, app, config, rutas, salud, traza
 from sereno.acciones import botones
 from sereno.asistente import ordenes
 from sereno.servicios import juegos, uso
 from sereno.windows import audio, multimedia
 
 
-FAILED = {"count": 0, "until": 0.0}
+# PIN attempts counted per device: a tablet left trying PINs must not lock the owner out of the panel for a minute.
+FAILED = {}  # ip -> {"count", "until"}
 LOGIN_LOCK = threading.Lock()
 # One-time value the Spotify page embeds in its form: a GET from another website cannot read it, so it cannot
 # swap the linked Client ID (which would unlink Spotify) by loading /spotify?client_id=... in an <img>.
@@ -126,7 +127,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             if not self._authed():
                 return self._send(401, {"error": "login"})
-            return self._send(200, app.STATS.snapshot())
+            return self._send(200, dict(app.STATS.snapshot(), salud=salud.SALUD.snapshot()))
+        if path == "/api/settings":
+            if not self._authed():
+                return self._send(401, {"error": "login"})
+            return self._send(200, ajustes.snapshot())
         if path == "/api/actions":
             if not self._authed():
                 return self._send(401, {"error": "login"})
@@ -267,16 +272,22 @@ class Handler(BaseHTTPRequestHandler):
             # Body first, then check-and-count in one locked step: checking the lockout before a slow body arrived
             # let many parallel attempts all pass the check before any failure was counted.
             pin = self._form().get("pin", "").strip()
+            ip = self.client_address[0]
             with LOGIN_LOCK:
                 now = time.time()
-                if now < FAILED["until"]:
+                fail = FAILED.get(ip) or {"count": 0, "until": 0.0}
+                if now < fail["until"]:
                     return self._send(429, {"error": "Demasiados intentos. Espera un minuto."})
                 if not config.same_secret(pin, app.CONFIG["pin"]):
-                    FAILED["count"] += 1
-                    if FAILED["count"] >= 5:
-                        FAILED["count"], FAILED["until"] = 0, now + 60
+                    fail["count"] += 1
+                    if fail["count"] >= 5:
+                        fail["count"], fail["until"] = 0, now + 60
+                    FAILED[ip] = fail
+                    if len(FAILED) > 50:  # forget old devices that are not blocked
+                        for other in [k for k, v in FAILED.items() if k != ip and now >= v["until"]]:
+                            FAILED.pop(other, None)
                     return self._send(401, {"error": "PIN incorrecto"})
-                FAILED["count"] = 0
+                FAILED.pop(ip, None)
             token = secrets.token_urlsafe(32)
             with app.CONFIG_LOCK:
                 app.CONFIG["tokens"] = (app.CONFIG["tokens"] + [token])[-20:]
@@ -286,6 +297,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True}, headers={"Set-Cookie": cookie})
         if not self._authed():
             return self._send(401, {"error": "login"})
+        if path == "/api/settings":
+            try:
+                changed = ajustes.apply(self._form(), token=self._token())
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            return self._send(200, {"ok": True, "changed": changed, "settings": ajustes.snapshot()})
         if path == "/api/action":
             action_id = self._form().get("id", "")
             with app.CONFIG_LOCK:

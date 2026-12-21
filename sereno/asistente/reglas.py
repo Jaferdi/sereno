@@ -23,11 +23,26 @@ APP_WORDS = {
 BRIEFING = r"\b(buen[oa]s dias|que (tengo|me toca)( para)? hoy|que me toca$|mi agenda|agenda de hoy)\b"
 BEFORE_WAKE = r"(buen[oa]s d[ií]as|qu[eé] (tengo|me toca)( para)?( hoy)?|mi agenda( de hoy)?)\W*$"
 
+# Routines ("todos los días a las 8 dame el briefing"): the day phrase, then the hour and the order to repeat.
+# After norm() the text has no accents, so "miércoles" is "miercoles".
+_DAY = r"(?:lunes|martes|miercoles|jueves|viernes|sabados?|domingos?)"
+_ROUTINE_DAYS = (r"(?:todos los dias|cada dia|todas las mananas|cada manana|de lunes a viernes|entre semana|laborables|"
+                 r"(?:todos )?los fines de semana|(?:todos |cada )?los %(d)s(?:\s*(?:,|\by\b|\be\b)\s*(?:los |las )?%(d)s)*"
+                 r"|cada %(d)s(?:\s*(?:,|\by\b|\be\b)\s*%(d)s)*)" % {"d": _DAY})
+ROUTINE = re.compile(r"^(?P<days>%s)\s*,?\s*(?P<rest>.+)$" % _ROUTINE_DAYS)
+ROUTINE_ORDER = re.compile(r"\b(briefing|resumen(?: del dia)?|buenos dias|que tengo hoy|mi agenda|agenda de hoy)\b")
+ROUTINE_LEAD = re.compile(r"^(?:dame|dime|hazme|haz|di|mandame|enviame|quiero que me|quiero|que me)\s+")
+ROUTINE_REMIND = re.compile(r"^(?:recuerdame|avisame|recordatorio|temporizador|alarma)\b")
+
+# «¿Qué te pedí ayer?»: the orders already given, from the trace (memory and data/ordenes.jsonl).
+HISTORY = re.compile(r"\b(?:que (?:te )?(?:pedi|he pedido|te he dicho|te dije|has hecho)(?: (?:hoy|ayer|esta manana|esta tarde|antes))?"
+                     r"|que ordenes (?:te )?(?:he dado|te he dado|hay|tengo)|ultimas ordenes|historial(?: de ordenes)?)\b")
+
 HELP = ("Puedo: poner música, pausar, siguiente; subir o bajar el volumen (\"volumen 30\"); volumen por app "
         "(\"Discord al 20\"); cambiar la salida (\"pon los auriculares\"); abrir apps y juegos (\"abre Discord\", "
         "\"juega a Counter\"); buscar en Google o YouTube; escribir en el PC (\"escribe hola\"); recordatorios "
-        "(\"recuérdame en 10 minutos la pizza\"); apagar o suspender el PC (también \"apaga en 30 minutos\"); "
-        "y decirte la hora, qué suena o cómo va el PC.")
+        "(\"recuérdame en 10 minutos la pizza\"); rutinas que se repiten (\"todos los días a las 8 dame el briefing\"); "
+        "apagar o suspender el PC (también \"apaga en 30 minutos\"); y decirte la hora, qué suena o cómo va el PC.")
 
 
 def norm(text):
@@ -137,6 +152,66 @@ def clock_seconds(text, now, wake=False, days=None, period=None):
     return int(best)
 
 
+def clock_hhmm(text):
+    """«08:30» for a clock time said in normalized text, or None. Without a period the hour is taken as said
+    (8 -> 08:00), unlike clock_seconds: a routine at 8 is at 8 in the morning. Used by the routines."""
+    m = re.search(CLOCK, text)
+    if not m:
+        return None
+    h, minute = int(m.group(1)), int(m.group(2) or 0)
+    if m.group(3):
+        minute = {"media": 30, "cuarto": 15}.get(m.group(3)) or int(m.group(3))
+    if m.group(4):
+        h, minute = h - 1, 60 - ({"cuarto": 15}.get(m.group(4)) or int(m.group(4)))
+    period = m.group(5)
+    if not period:
+        found = re.search(PERIOD, text)
+        period = found.group(1) if found else None
+    if period in ("tarde", "noche") and h < 12:
+        h += 12
+    elif period in ("noche", "madrugada") and h == 12:
+        h = 0
+    if h < 0 or h > 23 or minute < 0 or minute > 59:
+        return None
+    return "%02d:%02d" % (h, minute)
+
+
+def routine_order(remainder):
+    """The order inside a routine phrase: «buenos días» for anything about the briefing, else what was said."""
+    order = re.sub(CLOCK, "", remainder)
+    order = re.sub(PERIOD, "", order).strip(" ,.")
+    while ROUTINE_LEAD.match(order):
+        order = ROUTINE_LEAD.sub("", order, count=1)
+    if ROUTINE_REMIND.match(order):
+        return {"say": "Las rutinas repiten una orden, como el briefing o la música. Para un aviso diario, pídeme "
+                       "que te dé el briefing; para uno suelto, «recuérdame en 20 minutos…»."}
+    if ROUTINE_ORDER.search(order):
+        return "buenos días"
+    return order or {"say": "¿Qué quieres que haga a esa hora?"}
+
+
+def routine_intent(text):
+    """The intent for «todos los días a las 8 dame el briefing», or None when it is not a routine."""
+    m = ROUTINE.match(text)
+    if not m:
+        return None
+    from sereno.servicios import rutinas
+    rest = m.group("rest").strip()
+    when = clock_hhmm(rest)
+    if not when:
+        return {"say": "¿A qué hora? Por ejemplo: todos los días a las 8 dame el briefing."}
+    try:
+        days = rutinas.parse_days(m.group("days"))
+    except ValueError as exc:
+        return {"say": str(exc)}
+    order = routine_order(rest)
+    if isinstance(order, dict):
+        return order
+    item = {"time": when, "days": days, "text": order}
+    return {"do": "routine_add", "time": when, "days": days, "text": order,
+            "say": "Vale: %s." % rutinas.describe(item)}
+
+
 def percent_in(text):
     m = re.search(r"(\d{1,3})\s*(%|por ?ciento)?", text)
     return max(0, min(100, int(m.group(1)))) if m else None
@@ -206,8 +281,15 @@ QUICK = re.compile(r"^(?:"
                    r"(?:siguiente|pasa la|salta la)(?: cancion)?|(?:la )?cancion anterior|"
                    r"(?:adelanta|pasa|salta|cambia)(?: el| este| de)? tema(?: de ahora)?|siguiente tema|"
                    r"(?:silencia|mutea|apaga|activa|enciende) el micro(?:fono)?|"
-                   r"que hora es|que dia es(?: hoy)?|cancela el apagado|bloquea el (?:pc|ordenador)"
-                   r")$")
+                   r"que hora es|que dia es(?: hoy)?|cancela el apagado|bloquea el (?:pc|ordenador)|"
+                   r"(?:que rutinas|mis rutinas)(?: tengo| hay)?(?: programadas)?|(?:las )?rutinas(?: programadas)?|"
+                   r"(?:cancela|anula|borra|quita|elimina)(?: todas)? las rutinas|"
+                   r"(?:todos los dias|cada dia|todas las mananas|cada manana|de lunes a viernes|entre semana|"
+                   r"(?:todos )?los fines de semana|(?:todos |cada )?los %(d)s).*|"
+                   r"(?:que (?:te )?(?:pedi|he pedido|te dije)(?: hoy| ayer| esta manana| esta tarde)?|"
+                   r"que ordenes (?:he dado|te he dado|hay|tengo)(?: hoy| ayer| esta manana| esta tarde)?|"
+                   r"ultimas ordenes|historial(?: de ordenes)?)"
+                   r")$" % {"d": _DAY})
 
 
 # A whole order that only says stop (idea from Freefall's is_stop). The wake word already cut the reply; the model
@@ -286,6 +368,15 @@ def interpret(raw, ctx):
         literal = original[lead.end():] if lead else m.group(2)
         return {"do": "type", "text": literal, "say": "Escrito."}
 
+    # Routines before reminders: "todos los días a las 8 dame el briefing" is a routine, not an alarm.
+    if re.search(r"\b(que rutinas|mis rutinas)\b|\brutinas programadas\b|^rutinas\b", text):
+        return {"do": "routines"}
+    if re.search(r"\b(cancela|anula|borra|quita|elimina)\b.*\brutinas?\b", text):
+        return {"do": "cancel_routines", "time": clock_hhmm(text)}
+    routine = routine_intent(text)
+    if routine:
+        return routine
+
     m = re.match(r"^(recuerdame|avisame|recordatorio|temporizador|alarma|pon un temporizador|pon una alarma)\b(.*)$", text)
     if m:
         secs = seconds_in(text) or clock_seconds(text, datetime.datetime.now())
@@ -337,6 +428,9 @@ def interpret(raw, ctx):
         return {"do": "time"}
     if re.search(BRIEFING, text):
         return {"do": "briefing"}
+    if HISTORY.search(text):
+        day = "ayer" if re.search(r"\bayer\b", text) else ("hoy" if re.search(r"\b(hoy|esta manana|esta tarde)\b", text) else None)
+        return {"do": "history", "day": day}
     if re.search(r"\b(que dia es|que fecha|dia es hoy)\b", text):
         return {"do": "date"}
     if re.search(r"\b(que suena|que cancion|que esta sonando|quien canta)\b", text):
