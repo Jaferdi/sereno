@@ -1,12 +1,10 @@
 import os
 import sys
-import threading
 import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sereno.voz import escucha  # noqa: E402
 from sereno.voz import habla  # noqa: E402
 import aislado  # noqa: E402,F401  (sets up Sereno with a temporary data folder)
 from sereno import acciones  # noqa: E402

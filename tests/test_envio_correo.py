@@ -149,6 +149,42 @@ class ReplyActionTest(unittest.TestCase):
         with mock.patch.object(buzon, "mail_credentials", return_value=None):
             self.assertEqual(buzon.reply_mail({"destinatario": "Marta", "texto": "Hola."}), correo.NOT_CONFIGURED)
 
+    def test_a_new_email_to_a_known_contact_asks_and_sends(self):
+        self.assertTrue(acciones.needs_confirmation({"do": "send_mail"}))
+        intent = herramientas.to_intent("enviar_correo", {"destinatario": "Marta", "asunto": "Presupuesto",
+                                                          "texto": "Te lo mando mañana."}, {})
+        self.assertEqual((intent["do"], intent["destinatario"], intent["asunto"], intent["texto"]),
+                         ("send_mail", "Marta", "Presupuesto", "Te lo mando mañana."))
+        self.assertIn("Marta", intent["confirm"])
+        self.assertIn("Presupuesto", intent["confirm"])
+        sent = {}
+        with mock.patch.object(buzon.envio, "send_reply", side_effect=lambda *a, **k: sent.update(args=a, kw=k)):
+            reply = buzon.send_mail(intent)
+        self.assertEqual(reply, "Correo enviado a Marta Vega.")
+        self.assertEqual(sent["args"][2:], ("marta.vega@arbol-demo.com", "Presupuesto", "Te lo mando mañana."))
+        self.assertIsNone(sent["kw"].get("in_reply_to"))
+
+    def test_a_new_email_to_an_address_or_without_subject(self):
+        sent = {}
+        with mock.patch.object(buzon.envio, "send_reply", side_effect=lambda *a, **k: sent.update(args=a, kw=k)):
+            reply = buzon.send_mail({"destinatario": "otra@ejemplo.com", "asunto": "", "texto": "Hola."})
+        self.assertIn("otra@ejemplo.com", reply)
+        self.assertEqual(sent["args"][3], "Mensaje de Jarvis")
+        with mock.patch.object(buzon.envio, "send_reply") as send:
+            reply = buzon.send_mail({"destinatario": "Nadie Concido", "asunto": "x", "texto": "Hola."})
+        self.assertIn("No encuentro la dirección", reply)
+        send.assert_not_called()
+
+    def test_the_brain_parks_a_new_email_too(self):
+        parked = []
+        brain = cerebro.Brain("m", lambda i: "", lambda i: parked.append(i) or "tok", lambda: "", lambda *_: None, ".")
+        pending = {}
+        out, failed = brain._run_tool("enviar_correo",
+                                      {"destinatario": "Marta", "asunto": "Hola", "texto": "¿Qué tal?"}, {}, pending)
+        self.assertFalse(failed)
+        self.assertEqual((parked[0]["do"], pending["token"]), ("send_mail", "tok"))
+        self.assertIn("Marta", out)
+
 
 if __name__ == "__main__":
     unittest.main()

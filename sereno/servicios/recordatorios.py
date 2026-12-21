@@ -2,11 +2,17 @@ import json
 import os
 import threading
 import time
+import unicodedata
 
 
 # An alarm missed while the PC was off still rings at start-up if it is this recent; older ones are dropped.
 MISSED_MS = 12 * 3600 * 1000
 CHUNK = 7 * 24 * 3600  # longest single wait, well under threading.TIMEOUT_MAX
+
+
+def _norm(text):
+    text = unicodedata.normalize("NFD", (text or "").lower())
+    return "".join(c for c in text if unicodedata.category(c) != "Mn").strip()
 
 
 class Reminders:
@@ -92,6 +98,50 @@ class Reminders:
             self.pending = []
         self._save()
         return n
+
+    def _find(self, query):
+        """(index, item) of the pending reminder that matches query, or the next one when query is empty. Lock held."""
+        if not self.pending:
+            return None
+        q = _norm(query)
+        if not q:
+            return 0, self.pending[0]
+        words = [w for w in q.split() if len(w) >= 3] or [q]
+        for i, item in enumerate(self.pending):
+            text = _norm(item.get("text", ""))
+            if q in text or text in q or all(w in text for w in words):
+                return i, item
+        return None
+
+    def cancel(self, query):
+        """Removes the pending reminder named in query; returns the removed items (empty when none matches). Armed
+        timers check pending in _fire, so the removed one does not ring even if its Timer is still around."""
+        with self.lock:
+            found = self._find(query)
+            if not found:
+                return []
+            index, item = found
+            removed = [item]
+            del self.pending[index]
+        self._save()
+        return removed
+
+    def snooze(self, seconds, query=None):
+        """Moves a pending reminder ahead (the one named in query, else the next one) and returns the new item, or None
+        when there is nothing to move."""
+        seconds = max(1, int(seconds))
+        with self.lock:
+            found = self._find(query)
+            if not found:
+                return None
+            index, item = found
+            del self.pending[index]
+            self.next_id += 1
+            moved = {"id": self.next_id, "text": item["text"], "due": int((time.time() + seconds) * 1000)}
+            self.pending.append(moved)
+        self._save()
+        self._arm(moved, seconds)
+        return dict(moved)
 
     def snapshot(self):
         with self.lock:

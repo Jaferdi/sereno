@@ -92,7 +92,7 @@ def catch_up(msgs, analyses):
     msgs = _ranked(msgs, analyses)
     lines = [heads_up(m, _analysis(m, analyses)) for m in msgs[:3]]
     extra = " Y %d más." % (len(msgs) - 3) if len(msgs) > 3 else ""
-    return "Mientras jugabas: " + " ".join(l for l in lines if l) + extra
+    return "Mientras jugabas: " + " ".join(line for line in lines if line) + extra
 
 
 PRIORITY = ["entrevista", "avance", "rechazo", "tramite", "seguridad"]

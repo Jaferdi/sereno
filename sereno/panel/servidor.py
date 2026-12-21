@@ -4,6 +4,8 @@ import json
 import os
 import re
 import secrets
+import socket
+import ssl
 import sys
 import threading
 import time
@@ -11,7 +13,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from sereno import ajustes, app, config, rutas, salud, traza
+from sereno import ajustes, app, config, diagnostico, rutas, salud, traza
 from sereno.acciones import botones
 from sereno.asistente import ordenes
 from sereno.servicios import juegos, uso
@@ -26,7 +28,8 @@ LOGIN_LOCK = threading.Lock()
 SPOTIFY_FORM = {"nonce": secrets.token_urlsafe(16)}
 GOOGLE_FORM = {"nonce": secrets.token_urlsafe(16)}  # the same protection for the Google Calendar link
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
-        ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json"}
+        ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json",
+        ".svg": "image/svg+xml"}
 
 
 SPOTIFY_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -86,7 +89,12 @@ class Handler(BaseHTTPRequestHandler):
     def _authed(self):
         token = self._token()
         with app.CONFIG_LOCK:
-            return bool(token) and any(config.same_secret(token, t) for t in app.CONFIG["tokens"])
+            return config.token_valid(app.CONFIG["tokens"], token)
+
+    def _cookie(self, token, max_age):
+        """The session cookie. Secure too when the panel is served over TLS (tls_cert/tls_key in the config)."""
+        secure = "; Secure" if getattr(self.server, "tls", False) else ""
+        return "pt=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Strict%s" % (token, max_age, secure)
 
     def _form(self):
         try:
@@ -149,6 +157,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "login"})
             since = params.get("since", "")
             return self._send(200, traza.TRACE.snapshot(int(since) if since.isdigit() else 0))
+        if path == "/api/diag":
+            if not self._authed():
+                return self._send(401, {"error": "login"})
+            return self._send(200, diagnostico.build(), "application/zip",
+                              headers={"Content-Disposition": 'attachment; filename="sereno-diagnostico.zip"'})
         if path == "/api/tts":
             if not self._authed():
                 return self._send(401, {"error": "login"})
@@ -278,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
                 fail = FAILED.get(ip) or {"count": 0, "until": 0.0}
                 if now < fail["until"]:
                     return self._send(429, {"error": "Demasiados intentos. Espera un minuto."})
-                if not config.same_secret(pin, app.CONFIG["pin"]):
+                if not config.verify_pin(pin, app.CONFIG["pin"]):
                     fail["count"] += 1
                     if fail["count"] >= 5:
                         fail["count"], fail["until"] = 0, now + 60
@@ -290,11 +303,24 @@ class Handler(BaseHTTPRequestHandler):
                 FAILED.pop(ip, None)
             token = secrets.token_urlsafe(32)
             with app.CONFIG_LOCK:
-                app.CONFIG["tokens"] = (app.CONFIG["tokens"] + [token])[-20:]
+                # Drop sessions that already expired, then keep the last 20.
+                now_t = time.time()
+                alive = [t for t in app.CONFIG["tokens"] if not isinstance(t, dict) or not t.get("until") or now_t < t["until"]]
+                app.CONFIG["tokens"] = (alive + [config.token_entry(token)])[-20:]
                 # Keep devices authorised from the command line while the panel was running.
                 config.save_live_config()
-            cookie = "pt=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict" % token
+            cookie = self._cookie(token, max_age=config.SESSION_DAYS * 86400)
             return self._send(200, {"ok": True}, headers={"Set-Cookie": cookie})
+        if path == "/api/logout":
+            if not self._authed():
+                return self._send(401, {"error": "login"})
+            token = self._token()
+            all_devices = self._form().get("all") == "1"
+            with app.CONFIG_LOCK:
+                app.CONFIG["tokens"] = [] if all_devices else \
+                    [t for t in app.CONFIG["tokens"] if not config.same_secret(token or "", config.token_id(t) or "")]
+                config.save_live_config()
+            return self._send(200, {"ok": True}, headers={"Set-Cookie": self._cookie("", max_age=0)})
         if not self._authed():
             return self._send(401, {"error": "login"})
         if path == "/api/settings":
@@ -367,11 +393,44 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "no encontrado"})
 
 
+class PanelServer(ThreadingHTTPServer):
+    """The panel's server. On Windows SO_EXCLUSIVEADDRUSE: a second process asking for the same port fails with
+    «already in use» instead of silently sharing it (what SO_REUSEADDR does on Windows)."""
+    daemon_threads = True
+    tls = False
+    allow_reuse_address = False  # SO_REUSEADDR and SO_EXCLUSIVEADDRUSE cannot both be set on Windows
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+
 def serve(port):
-    """Serves the panel until the process ends."""
-    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    """Serves the panel until the process ends. With tls_cert/tls_key in the config (paths to a PEM certificate and
+    its key) it serves HTTPS; without them, HTTP as always."""
+    try:
+        server = PanelServer(("0.0.0.0", port), Handler)
+    except OSError as exc:
+        print("No he podido abrir el panel en el puerto %d: %s" % (port, exc))
+        print("  Puede que otro programa lo esté usando. Cambia \"port\" en panel-config.json o ciérralo.")
+        raise SystemExit(1)
+    scheme = "http"
+    cert, key = app.CONFIG.get("tls_cert"), app.CONFIG.get("tls_key")
+    if cert and key:
+        try:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(os.path.abspath(cert), os.path.abspath(key))
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.tls = True
+            scheme = "https"
+        except (OSError, ssl.SSLError) as exc:
+            print("No he podido activar HTTPS (%s); el panel sigue por HTTP." % exc)
     print("Panel de escritorio en marcha")
-    print("  Abre en el iPhone:  http://%s:%d" % (config.lan_ip(), port))
+    print("  Abre en el iPhone:  %s://%s:%d" % (scheme, config.lan_ip(), port))
     print("  PIN: el de panel-config.json")
     print("  Dispositivos autorizados: %s" % (", ".join(app.CONFIG.get("allowed_ips", [])) or "ninguno (solo este PC)"))
     print("  Cierra esta ventana para pararlo.")

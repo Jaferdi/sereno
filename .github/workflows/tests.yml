@@ -14,8 +14,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Instalar dependencias
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt ruff
       - name: Comprobar que todo compila
         run: python -m compileall -q sereno mcp_sereno.py server.py
-      - name: Tests
+      - name: Lint (errores de Python)
+        run: python -m ruff check sereno tests server.py mcp_sereno.py
+      - name: Tests (incluye node --check del JavaScript del panel)
         run: python -W error::ResourceWarning -m unittest discover -s tests

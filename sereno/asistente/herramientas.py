@@ -32,9 +32,13 @@ Herramientas:
 - rutina: una orden que se repite a una hora fija ("todos los días a las 8 dame el briefing", "cada viernes a las 6 pon la música"). hora = "HH:MM" en 24 h (sin "de la tarde" se toma tal cual: "a las 8" = "08:00"); dias = null para todos los días, o "entre semana", "fin de semana", o los días ("lunes, miércoles y viernes"); texto = la orden a ejecutar tal cual se diría ("buenos días" para el briefing). Deja "respuesta" vacía: el panel dice cuándo queda.
 - listar_rutinas: las rutinas programadas. Deja "respuesta" vacía: el panel las lee.
 - cancelar_rutinas: borra todas las rutinas (o las de una hora si la orden la nombra).
+- gestionar_rutina: para las rutinas ya creadas. que = pausar (todas) | reanudar (todas) | ejecutar (una ahora) | activar | desactivar | borrar; texto = cuál, en palabras ("el briefing", "de las 8", "pon música"); null con pausar y reanudar. Deja "respuesta" vacía: el panel dice el resultado.
+- enviar_correo: escribe un correo nuevo (Gmail) cuando pide mandar uno ("escríbele a mi jefe que mañana falto"). destinatario = su nombre (si le ha escrito antes) o su dirección; asunto; texto = el mensaje ya redactado por ti. El panel pregunta antes de enviarlo. Deja "respuesta" vacía.
 - responder_correo: responde por correo (Gmail) a alguien que te ha escrito, con el mensaje ya redactado por ti. destinatario = su nombre tal cual lo dice o su dirección; texto = el mensaje. Úsalo solo si pide responder a un correo o a una persona que le ha escrito por correo (no WhatsApp). El panel pregunta antes de enviarlo. Deja "respuesta" vacía.
 - historial: las últimas órdenes que te ha pedido, con la hora y cómo acabaron. Úsalo cuando pregunte qué te pidió hoy o ayer. que = hoy | ayer | null (todas las recientes). Deja "respuesta" vacía: el panel las lee.
 - cancelar_recordatorios: borra todos los recordatorios.
+- cancelar_recordatorio: borra un solo recordatorio. texto = de qué era ("la pizza", "llamar a Pedro"). Para borrarlos todos está cancelar_recordatorios.
+- aplazar_recordatorio: aplaza un recordatorio ya puesto: el que diga texto (o el próximo si texto es null). Usa segundos (cuánto más) o hora ("HH:MM" en 24 h), igual que en recordatorio.
 - crear_evento: apunta un evento en su calendario ("apúntame el dentista el martes a las 5", "el viernes cena con Ana"). texto = qué es, corto y con mayúscula ("Dentista", "Cena con Ana"); fecha = el día tal como lo dice ("mañana", "el martes", "el 22 de diciembre"); hora = "HH:MM" en 24 h o null si no dice hora (evento de todo el día). El panel pregunta antes de apuntarlo. Deja "respuesta" vacía.
 - discord: accion = microfono (silenciar o quitar el silencio de su micro en Discord: "silénciame en Discord", "quita el silencio del Discord", "actívame el micro en Discord") | ensordecer (dejar de oír, o volver a oír, a los demás en Discord: "ensordéceme"). Las dos son interruptores: la misma acción lo pone y lo quita.
 - escribir_texto: texto que se teclea en la ventana activa.
@@ -66,7 +70,8 @@ FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", 
 FIXED_TOOLS = ["volumen_general", "musica", "poner_musica", "poner_video", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
                "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches", "recordar",
                "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias", "crear_evento", "discord", "en_pantalla",
-               "rutina", "listar_rutinas", "cancelar_rutinas", "responder_correo", "historial"] + FILE_TOOLS
+               "rutina", "listar_rutinas", "cancelar_rutinas", "gestionar_rutina", "responder_correo", "enviar_correo",
+               "historial", "cancelar_recordatorio", "aplazar_recordatorio"] + FILE_TOOLS
 DISCORD_ACTIONS = ["microfono", "ensordecer"]
 WINDOW_ACTIONS = ["minimizar_todo", "restaurar_todo", "cerrar", "minimizar", "maximizar", "enfocar"]
 MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"]
@@ -83,7 +88,8 @@ def _null_or(schema):
 
 def _choices(ctx):
     # Unique: a game with two audio sessions listed its name twice and Claude rejected the whole schema.
-    unique = lambda items: list(dict.fromkeys(items))
+    def unique(items):
+        return list(dict.fromkeys(items))
     return {
         "dispositivo": unique(d["label"] for d in ctx.get("devices", []) if d.get("label")),
         "app": unique(a["name"] for a in ctx.get("apps", []) if a.get("name")),
@@ -117,11 +123,14 @@ def build_schema(ctx):
         "destino": _null_or({"type": "string"}),
         "nombre": _null_or({"type": "string"}),
         "destinatario": _null_or({"type": "string"}),
+        "asunto": _null_or({"type": "string"}),
         "dias": _null_or({"type": "string"}),
         "tipo": _null_or({"type": "string", "enum": MEMORY_KINDS}),
         "que": _null_or({"type": "string", "enum": ["cancion", "artista", "album", "lista", "video", "ultimo_video",
                                                     "hoy", "manana", "ayer",
-                                                    "resumen", "candidaturas"]}),
+                                                    "resumen", "candidaturas",
+                                                    "pausar", "reanudar", "ejecutar", "activar", "desactivar",
+                                                    "borrar"]}),
     }
     for field, values in choices.items():
         if values:
@@ -176,7 +185,10 @@ TOOL_FIELDS = {
     "buscar_archivo": ["nombre"], "abrir_programa": ["nombre"], "salida_audio": ["dispositivo"],
     "volumen_app": ["app", "nivel", "cambio", "silenciar"], "lanzar_juego": ["juego"], "boton_panel": ["id"],
     "rutina": ["hora", "dias", "texto"], "listar_rutinas": [], "cancelar_rutinas": [],
-    "responder_correo": ["destinatario", "texto"], "historial": [("que", ["hoy", "ayer"])],
+    "gestionar_rutina": [("que", ["pausar", "reanudar", "ejecutar", "activar", "desactivar", "borrar"]), "texto"],
+    "responder_correo": ["destinatario", "texto"], "enviar_correo": ["destinatario", "asunto", "texto"],
+    "historial": [("que", ["hoy", "ayer"])],
+    "cancelar_recordatorio": ["texto"], "aplazar_recordatorio": ["texto", "segundos", "hora"],
 }
 
 
@@ -407,6 +419,44 @@ def to_intent(name, args, ctx, now=None):
                 "confirm": "¿Envío un correo a %s con «%s»?" % (to, body[:120])}
     if name == "historial":
         return {"do": "history", "day": args.get("que") if args.get("que") in ("hoy", "ayer") else None}
+    if name == "cancelar_recordatorio":
+        return {"do": "cancel_reminder", "text": (args.get("texto") or "").strip()}
+    if name == "aplazar_recordatorio":
+        text = (args.get("texto") or "").strip() or None
+        hora = re.match(r"^\s*(\d{1,2})[:.h ]?(\d{2})?\s*$", args.get("hora") or "")
+        secs = 0
+        if hora:
+            said = reglas.numbers_to_digits(reglas.norm(ctx.get("order") or ""))
+            period = re.search(reglas.PERIOD, said)
+            period = period.group(1) if period and 1 <= int(hora.group(1)) <= 12 else None
+            secs = reglas.clock_seconds("a las %s %s" % (hora.group(1), hora.group(2) or "00"),
+                                        now or datetime.datetime.now(), period=period)
+        if not secs and args.get("segundos"):
+            secs = max(1, int(args["segundos"]))
+        if not secs:
+            raise ValueError("aplazar sin tiempo")
+        return {"do": "snooze_reminder", "seconds": max(1, int(secs)), "text": text}
+    if name == "gestionar_rutina":
+        what, text = args.get("que"), (args.get("texto") or "").strip()
+        if what == "pausar":
+            return {"do": "routine_pause", "on": True}
+        if what == "reanudar":
+            return {"do": "routine_pause", "on": False}
+        if what == "ejecutar":
+            return {"do": "routine_run", "text": text or None}
+        if what in ("activar", "desactivar"):
+            return {"do": "routine_enable", "on": what == "activar", "text": text or None}
+        if what == "borrar":
+            return {"do": "cancel_routines", "text": text or None, "time": reglas.clock_hhmm(text)}
+        raise ValueError("acción de rutina desconocida")
+    if name == "enviar_correo":
+        to, body = (args.get("destinatario") or "").strip(), (args.get("texto") or "").strip()
+        subject = " ".join((args.get("asunto") or "").split())[:150]
+        if not to or not body:
+            raise ValueError("correo sin destinatario o sin texto")
+        return {"do": "send_mail", "destinatario": to[:120], "asunto": subject, "texto": body[:1500],
+                "confirm": "¿Envío un correo a %s%s con «%s»?" % (to, " sobre «%s»" % subject if subject else "",
+                                                               body[:120])}
     if name == "discord":
         return {"do": "action", "id": "discorddeafen" if args.get("accion") == "ensordecer" else "discordmute",
                 "say": "Hecho."}

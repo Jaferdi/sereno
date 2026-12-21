@@ -283,9 +283,14 @@ QUICK = re.compile(r"^(?:"
                    r"(?:silencia|mutea|apaga|activa|enciende) el micro(?:fono)?|"
                    r"que hora es|que dia es(?: hoy)?|cancela el apagado|bloquea el (?:pc|ordenador)|"
                    r"(?:que rutinas|mis rutinas)(?: tengo| hay)?(?: programadas)?|(?:las )?rutinas(?: programadas)?|"
-                   r"(?:cancela|anula|borra|quita|elimina)(?: todas)? las rutinas|"
+                   r"(?:cancela|anula|borra|quita|elimina)\s+(?:(?:todas\s+)?las\s+rutinas?|(?:la\s+)?rutina)\b.*|"
+                   r"(?:pausa|pausar|reanuda|reanudar|activa|desactiva|haz|ejecuta|lanza)\s+"
+                   r"(?:(?:todas\s+)?las\s+rutinas?|(?:la\s+)?rutina)\b.*|"
+                   r"(?:quita|borra|cancela|anula|elimina)\s+(?:el\s+|la\s+)?(?:recordatorio|temporizador|alarma)\b.*|"
+                   r"(?:aplaza|pospon|retrasa)\b.*|"
                    r"(?:todos los dias|cada dia|todas las mananas|cada manana|de lunes a viernes|entre semana|"
-                   r"(?:todos )?los fines de semana|(?:todos |cada )?los %(d)s).*|"
+                   r"(?:todos )?los fines de semana|(?:todos |cada )?los %(d)s"
+                   r"(?:\s*(?:,|\by\b|\be\b)\s*(?:los |las )?%(d)s)*|cada %(d)s).*|"
                    r"(?:que (?:te )?(?:pedi|he pedido|te dije)(?: hoy| ayer| esta manana| esta tarde)?|"
                    r"que ordenes (?:he dado|te he dado|hay|tengo)(?: hoy| ayer| esta manana| esta tarde)?|"
                    r"ultimas ordenes|historial(?: de ordenes)?)"
@@ -361,8 +366,8 @@ def interpret(raw, ctx):
     if re.search(r"\b(ayuda|que puedes hacer|que sabes hacer|comandos)\b", text):
         return {"say": HELP}
 
-    # Typing must win over everything else: whatever comes after "escribe" is literal text.
-    m = re.match(r"^(escribe|escribir|teclea)\s+(.+)$", text)
+    # Typing must win over everything else: whatever comes after "escribe" (or "dicta") is literal text.
+    m = re.match(r"^(escribe|escribir|teclea|dicta|dictar)\s+(.+)$", text)
     if m:
         lead = re.match(r"^\s*\S+\s+", original)
         literal = original[lead.end():] if lead else m.group(2)
@@ -371,11 +376,49 @@ def interpret(raw, ctx):
     # Routines before reminders: "todos los días a las 8 dame el briefing" is a routine, not an alarm.
     if re.search(r"\b(que rutinas|mis rutinas)\b|\brutinas programadas\b|^rutinas\b", text):
         return {"do": "routines"}
-    if re.search(r"\b(cancela|anula|borra|quita|elimina)\b.*\brutinas?\b", text):
-        return {"do": "cancel_routines", "time": clock_hhmm(text)}
+    if re.search(r"^(?:pausa|pausar|suspende|suspender|para|parar)\s+(?:todas\s+)?las\s+rutinas\b", text):
+        return {"do": "routine_pause", "on": True, "say": "Rutinas en pausa."}
+    if re.search(r"^(?:reanuda|reanudar|activa|reactiva|vuelve\s+a\s+activar|quita\s+la\s+pausa\s+de)\s+(?:todas\s+)?las\s+rutinas\b",
+                 text):
+        return {"do": "routine_pause", "on": False, "say": "Rutinas reanudadas."}
+    m = re.match(r"^(?:haz|hazme|ejecuta|lanza|corre|quiero)\s+(?:la\s+)?rutina\b\s*(.*)$", text)
+    if m:
+        return {"do": "routine_run", "text": m.group(1).strip(" ,.") or None}
+    m = re.match(r"^(desactiva|deshabilita|apaga)\s+(?:la\s+)?rutina\b\s*(.*)$", text)
+    if m:
+        return {"do": "routine_enable", "on": False, "text": m.group(2).strip(" ,.") or None}
+    m = re.match(r"^(activa|habilita|reactiva)\s+(?:la\s+)?rutina\b\s*(.*)$", text)
+    if m:
+        return {"do": "routine_enable", "on": True, "text": m.group(2).strip(" ,.") or None}
+    m = re.match(r"^(cancela|anula|borra|quita|elimina)\s+(?:(?:todas\s+)?las\s+rutinas?|(?:la\s+)?rutina)\b\s*(.*)$", text)
+    if m:
+        rest = m.group(2).strip(" ,.")
+        return {"do": "cancel_routines", "time": clock_hhmm(text), "text": rest or None}
     routine = routine_intent(text)
     if routine:
         return routine
+
+    # Moving a reminder before creating one: "aplaza la pizza 10 minutos".
+    m = re.match(r"^(aplaza|pospon|retrasa)\b(.*)$", text)
+    if m:
+        rest = m.group(2)
+        secs = seconds_in(text) or clock_seconds(text, datetime.datetime.now())
+        if not secs:
+            return {"say": "¿Cuánto lo aplazo? Por ejemplo: aplaza la pizza 10 minutos."}
+        what = re.sub(r"(en|dentro de|de)?\s*\d+\s*(segundos?|seg|minutos?|min|horas?|h)\b( y media\b)?", "", rest)
+        what = re.sub(r"\ba la una\b", "a la 1", what)
+        what = re.sub(CLOCK, "", what)
+        what = re.sub(PERIOD + r"|\b(?:pasado )?manana\b", "", what)
+        what = re.sub(r"^(?:el|la|los|las)?\s*(?:recordatorio|temporizador|alarma)"
+                      r"(?:\s+(?:de|del|para))?\s*", "", what.strip())
+        what = drop_articles(re.sub(r"^(?:que\s+me\s+recuerdes?\s+(?:de\s+)?)", "", what.strip(" ,.")))
+        return {"do": "snooze_reminder", "seconds": secs, "text": what or None}
+
+    # One reminder by name before the blanket "cancela los recordatorios".
+    m = re.match(r"^(quita|borra|cancela|anula|elimina|para)\s+(?:el\s+|la\s+)?(?:recordatorio|temporizador|alarma)"
+                 r"(?:\s+(?:de|del|para|que me recuerdes? de|que me recuerdes?)\s*(.*))?$", text)
+    if m and m.group(2):
+        return {"do": "cancel_reminder", "text": drop_articles(m.group(2).strip(" ,."))}
 
     m = re.match(r"^(recuerdame|avisame|recordatorio|temporizador|alarma|pon un temporizador|pon una alarma)\b(.*)$", text)
     if m:

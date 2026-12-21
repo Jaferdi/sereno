@@ -124,3 +124,28 @@ def reply_mail(intent):
     except correo.MailError as exc:
         return "No he podido enviar el correo: %s" % (correo.ERRORS.get(exc.kind) or str(exc))
     return "Correo enviado a %s." % ((match.get("name") if match else "") or address)
+
+
+@action("send_mail", confirm=True)
+def send_mail(intent):
+    """A new email (not a reply): to an address or to someone already in the mailbox; asks first (confirm=True)."""
+    creds = mail_credentials()
+    if not creds:
+        return correo.NOT_CONFIGURED
+    to = (intent.get("destinatario") or "").strip()
+    subject = " ".join((intent.get("asunto") or "").split())[:150]
+    text = (intent.get("texto") or "").strip()
+    if not to or not text:
+        return "Me falta a quién o qué escribir."
+    match = find_recent(to)
+    if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", to):
+        address = to
+    elif match:
+        address = match["from"]
+    else:
+        return "No encuentro la dirección de %s: dime su correo o que te escriba antes." % to
+    try:
+        envio.send_reply(creds[0], creds[1], address, subject or "Mensaje de Jarvis", text)
+    except correo.MailError as exc:
+        return "No he podido enviar el correo: %s" % (correo.ERRORS.get(exc.kind) or str(exc))
+    return "Correo enviado a %s." % ((match.get("name") if match else "") or address)

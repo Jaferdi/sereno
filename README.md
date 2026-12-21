@@ -16,10 +16,12 @@ llama diciendo «Jarvis».
 - **Briefing de buenos días:** el tiempo, la agenda de hoy por horas, lo que se quedó pendiente ayer y el correo importante.
 - **Correo de Gmail en solo lectura:** primero dice lo que importa y del resto solo da la cuenta. Detecta los rechazos
   aunque vengan disfrazados («sin embargo…», «no disponemos de vacantes») y lleva el seguimiento de tus candidaturas.
-  Usa IMAP con `BODY.PEEK`, así que no marca nada como leído. Si le pides contestar a alguien, redacta la respuesta y
-  **siempre pregunta antes de enviarla** (SMTP con la misma contraseña de aplicación).
+  Usa IMAP con `BODY.PEEK`, así que no marca nada como leído. Si le pides contestar a alguien o mandar un correo nuevo,
+  lo redacta y **siempre pregunta antes de enviarlo** (SMTP con la misma contraseña de aplicación).
 - **Rutinas:** «todos los días a las 8 dame el briefing» o «de lunes a viernes a las 7 y media buenos días». Se repiten
-  a su hora y se pueden ver y borrar por voz. También puede decirte qué órdenes le pediste hoy o ayer.
+  a su hora (y si el PC estaba ocupado o apagado, siguen siendo válidas durante media hora), se pueden pausar, apagar
+  una, ejecutar al momento o borrar por voz. También te dice qué órdenes le pediste hoy o ayer, y borra o aplaza un
+  recordatorio concreto («quita el recordatorio de la pizza», «aplaza la pizza 10 minutos»).
 - **Modo partida:** detecta el juego, libera la VRAM, se guarda los avisos hasta que acabas y te resume la sesión por voz.
 - **Música y vídeo:** pone en Spotify una canción, un artista o una lista tuya por su nombre, y el último vídeo de un
   canal de YouTube.
@@ -27,9 +29,12 @@ llama diciendo «Jarvis».
 - **Manejar programas por voz:** «en Configuración ve a Bluetooth» o «en Spotify activa el aleatorio». Lee los botones,
   pestañas y campos de la ventana con UI Automation y los pulsa sin mover tu ratón. Los mensajes los envía sin
   preguntar; antes de borrar, comprar, cerrar o llamar, sí pregunta. Nunca lee ni rellena contraseñas. La idea viene de Freefall.
-- **Panel web y tablet:** botones, estado y conversación desde el móvil o una tablet de la red local, protegidos con PIN.
-  Incluye **Órdenes** (qué pasó con cada orden, paso a paso, y los avisos del fondo si algo falla) y **Ajustes** (ciudad,
-  voz, modelos, avisos, dispositivos permitidos, PIN y arrancar con Windows sin editar el JSON a mano).
+- **Panel web y tablet:** botones, estado y conversación desde el móvil o una tablet de la red local, protegidos con PIN,
+  instalable como app (**PWA**). Incluye **Órdenes** (qué pasó con cada orden, paso a paso, y los avisos del fondo si
+  algo falla) y **Ajustes** (ciudad, voz, micrófono, modelos, avisos, dispositivos permitidos, PIN, cerrar sesión y
+  arrancar con Windows sin editar el JSON a mano), además de una descarga de diagnóstico para depurar fallos.
+- **Dictado y escritura:** «escribe Hola» teclea el texto literal en la ventana activa; «dicta …» hace lo mismo y es la
+  forma de pasar una frase larga a cualquier campo.
 
 ## Cómo funciona
 
@@ -65,7 +70,8 @@ Desde que acabas de hablar hasta que la orden llega al cerebro pasan 1,4 s de me
 viene de empezar a transcribir en la pausa final, sin esperar a que se cierre la grabación. Se midió con 8 órdenes de
 voz sintética y el PC en reposo. Con el PC ocupado, las cifras fueron 2,8 s frente a 3,7 s.
 
-También se mide cuántos FPS le quita a un juego tener el asistente encendido. Además hay 551 tests unitarios:
+También se mide cuántos FPS le quita a un juego tener el asistente encendido. Además hay 600 tests unitarios (uno de
+ellos pasa `node --check` por el JavaScript del panel) y un lint de errores de Python en cada cambio:
 
 ```
 python -m unittest discover -s tests
@@ -80,8 +86,12 @@ arriba abre el asistente, para escribirle o hablarle.
 
 En **Órdenes** se ve cada orden con lo que oyó el micrófono, quién decidió (reglas, modelo local o Claude), cada paso
 de una tarea en pantalla, los tiempos y el resultado; se guardan en `data/ordenes.jsonl`, así que siguen ahí tras
-reiniciar. En **Ajustes** se cambian sin tocar el JSON la ciudad, la palabra de activación, la voz, los avisos, los
-modelos, la memoria, los dispositivos autorizados, el PIN y el arranque con Windows.
+reiniciar. En **Ajustes** se cambian sin tocar el JSON la ciudad, la palabra de activación, su sensibilidad, el micrófono,
+la voz de Kokoro y su velocidad, los avisos, los modelos, la memoria, los dispositivos autorizados, el PIN, el cierre de
+sesión (en este dispositivo o en todos) y el arranque con Windows.
+
+Solo hay un panel por configuración: si se abre un segundo (doble clic en `Iniciar panel.bat`), se cierra con un aviso
+en vez de pelearse por el micrófono y `data/`. Si el puerto está ocupado, también lo dice y no deja una traza.
 
 | Sistema | Asistente |
 | --- | --- |
@@ -150,6 +160,10 @@ Si prefieres hacerlo paso a paso:
    | `embedding_model` | El modelo de *embeddings* de LM Studio. Por defecto `text-embedding-nomic-embed-text-v1.5` |
    | `calendario_destino` | Dónde apunta los eventos: `"google"` o `"icloud"`. Sin ella, en Google si está enlazado y si no en iCloud |
    | `google_calendario` | En qué calendario de Google apunta. Por defecto `primary`, el principal |
+   | `mic` | Nombre (o parte) del micrófono a usar; vacío = el mejor disponible |
+   | `tts_voice` / `tts_speed` | Voz de Kokoro (por defecto `em_alex`) y su velocidad (0,7–1,4; por defecto 1,05) |
+   | `wake_threshold` | Sensibilidad de la palabra de activación (0,3–0,95; por defecto 0,7) |
+   | `tls_cert` / `tls_key` | Rutas a un certificado PEM y su clave para servir el panel por HTTPS (opcional) |
 
 5. **Arranca** con `Iniciar panel.bat` (o `python server.py`) y abre `http://localhost:8800`.
 
@@ -187,6 +201,13 @@ Si prefieres hacerlo paso a paso:
   confianza. Los intentos de PIN fallidos se cuentan por dispositivo, así que uno ajeno no te deja fuera.
 - **Arrancar con Windows:** activa «Arrancar con Windows» en Ajustes → Sistema. Crea un acceso directo en la carpeta
   Inicio que lanza el panel con `pythonw` (sin consola); desactívalo desde el mismo sitio si quieres quitarlo.
+- **HTTPS en la red local (opcional):** pon en `panel-config.json` las claves `tls_cert` y `tls_key` con las rutas a un
+  certificado PEM y su clave (por ejemplo, uno autofirmado). El panel sirve entonces `https://` y marca la cookie de
+  sesión como `Secure`. Sin esas claves sigue por HTTP, como siempre.
+- **Credenciales cifradas:** las contraseñas de aplicación y los tokens que guardan `data/correo.json`, `icloud.json`,
+  `google.json` y `spotify.json` se cifran al arrancar con DPAPI de Windows, ligados a tu usuario de este PC. Si el
+  fichero se copia a otro PC o lo lee otro usuario, ese valor no se descifra; los valores en claro que hubiera siguen
+  funcionando y se migran solos la primera vez. El PIN se guarda hasheado (PBKDF2) en `panel-config.json`.
 
 ## Qué le puedes decir
 
@@ -198,14 +219,15 @@ Empieza con «Jarvis» y después la orden. Si te está respondiendo y quieres c
 | Correo | «¿Tengo correo?», «¿me ha contestado alguna empresa?», «¿cómo van mis candidaturas?», «responde a Marta que mañana lo miro» (pregunta antes de enviar) |
 | Música y vídeo | «Pon Aitana», «pon mi lista del gimnasio», «pon el último vídeo de un canal» |
 | El tiempo | «¿Qué tiempo hace?», «¿va a llover mañana en Sevilla?» |
-| Recordatorios | «Avísame en 20 minutos de sacar la ropa», «pon una alarma a las 7 y media» |
-| Rutinas | «Todos los días a las 8 dame el briefing», «de lunes a viernes a las 7 y media buenos días», «¿qué rutinas tengo?», «cancela las rutinas» |
+| Recordatorios | «Avísame en 20 minutos de sacar la ropa», «pon una alarma a las 7 y media», «quita el recordatorio de la ropa», «aplaza la ropa 10 minutos» |
+| Rutinas | «Todos los días a las 8 dame el briefing», «de lunes a viernes a las 7 y media buenos días», «¿qué rutinas tengo?», «pausa las rutinas», «haz la rutina del briefing», «cancela las rutinas» |
 | Calendario | «Apúntame el dentista el martes a las 5», «el viernes cena con Ana» |
 | Discord | «Silénciame en Discord», «ensordéceme» |
 | El PC | «Sube el volumen», «cierra Discord», «minimiza todo», «¿cómo va el PC?» |
 | Manejar un programa | «En Configuración ve a Bluetooth», «en Discord abre los mensajes con Jaime», «en Steam lanza Slay the Spire 2», «abre una pestaña nueva y busca el tiempo en Madrid» |
 | Archivos | «Busca el PDF del contrato», «¿qué hay en Descargas?» |
 | Memoria | «Recuerda que juego los martes», «olvida eso», «¿qué te pedí ayer?» |
+| Escribir | «Escribe Hola mundo» (literal), «Dicta Hola, ¿qué tal estás?» |
 | Irse a dormir | «Buenas noches»: pregunta si apaga el PC y te deja 15 s para cancelar |
 
 Mientras juegas, Sereno libera la GPU, guarda los avisos para el final de la partida y luego te resume la sesión.
@@ -233,12 +255,15 @@ El código está en el paquete `sereno/`, ordenado por lo que hace. En la raíz 
 ```
 sereno/
 ├── app.py              Arranque: crea el estado compartido (config, voz, cerebro...) y lo pone en marcha
-├── config.py           panel-config.json, botones por defecto y quién puede entrar al panel (IP, nombres)
+├── config.py           panel-config.json, PIN hasheado, sesiones con caducidad y quién puede entrar (IP, nombres)
 ├── ajustes.py          Qué se cambia desde la pestaña Ajustes del panel y con qué validación
 ├── salud.py            Fallos de los servicios de fondo (correo, juegos, notificaciones) para el panel
 ├── traza.py            Qué pasó con cada orden (en memoria y en data/ordenes.jsonl)
+├── secretos.py         Cifrado DPAPI de las credenciales de data/
+├── instancia.py        Una sola instancia del panel por configuración (mutex de Windows)
+├── diagnostico.py      El ZIP de diagnóstico que se descarga desde Ajustes
 ├── rutas.py            Dónde están data/, models/, la config y la web
-├── vigilantes.py       Hilos de fondo: juegos, notificaciones y correo
+├── vigilantes.py       Hilos de fondo (con supervisor): juegos, notificaciones y correo
 ├── mcp.py              Servidor MCP para que Claude Code u otros agentes usen Sereno
 ├── asistente/          Entender la orden
 │   ├── ordenes.py      De la orden a la respuesta: reglas, después el cerebro y, si falla, las reglas otra vez
@@ -294,6 +319,9 @@ deshacer, se registra con `confirm=True` y pedirá tu «sí» antes de ejecutars
 | La música sale en YouTube y no en Spotify | Spotify no está conectado en `/spotify`, o la cuenta no es Premium |
 | Se corta solo mientras habla | Suena por altavoces y el micrófono lo oye. Pon `"cortar_hablando": false` |
 | Las temperaturas salen vacías | LibreHardwareMonitor no está abierto o no tiene el servidor web activado |
+| Dice «Ya hay un panel de Sereno abierto» | Ya hay otra ventana con la misma configuración en marcha; ciérrala o usa otra `SERENO_CONFIG` |
+| Dice que no puede abrir el puerto | Otro programa usa ese puerto; cambia `port` en `panel-config.json` |
+| Un servicio de fondo falla | Mira el aviso de la izquierda del panel (salud) o descarga el diagnóstico en Ajustes → Sistema |
 
 ## Privacidad
 
@@ -303,5 +331,7 @@ deshacer, se registra con `confirm=True` y pedirá tu «sí» antes de ejecutars
   capturas de pantalla y sin el contenido de los campos de contraseña. Decide Claude y no el modelo local porque
   qwen3.5:9b, al pedirle «busca modo oscuro» en Configuración, aplicó el tema oscuro las dos veces que se probó.
 - Las rutinas, las órdenes recientes (`data/ordenes.jsonl`) y los ajustes se guardan en tu PC.
-- Al responder a un correo, el texto que redacta Jarvis solo sale de tu PC después de que digas «sí».
+- Al responder o mandar un correo, el texto que redacta Jarvis solo sale de tu PC después de que digas «sí».
+- El PIN se guarda hasheado y las contraseñas de aplicación y tokens de `data/` se cifran con DPAPI de Windows. El ZIP
+  de diagnóstico no incluye secretos (ni PIN, ni sesiones, ni los ficheros de credenciales).
 - `data/`, `panel-config.json` y `models/` están en `.gitignore`.

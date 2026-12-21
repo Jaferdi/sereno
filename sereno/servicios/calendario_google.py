@@ -18,9 +18,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from sereno import secretos
 from sereno.servicios.calendario import CalendarError
 
 
+SECRETS = ("client_secret", "refresh_token", "access_token")  # encrypted at rest with DPAPI (secretos.py)
 AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN = "https://oauth2.googleapis.com/token"
 EVENTS = "https://www.googleapis.com/calendar/v3/calendars/%s/events"
@@ -39,7 +41,7 @@ class GoogleCalendar:
     def _load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                return json.load(f)
+                return secretos.opened(json.load(f), SECRETS)
         except (OSError, ValueError):
             return {}
 
@@ -47,7 +49,7 @@ class GoogleCalendar:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+            json.dump(secretos.protected(data, SECRETS), f)
         os.replace(tmp, self.path)
 
     def linked(self):

@@ -406,7 +406,7 @@ class Brain:
                     pending["token"] = token
                     if intent.get("do") == "goodnight":
                         outputs.append("¿Apago el PC?")
-                    elif intent.get("do") in ("event", "reply_mail"):
+                    elif intent.get("do") in ("event", "reply_mail", "send_mail"):
                         outputs.append(intent["confirm"])
                 else:
                     out = self.run_intent(intent) or ""

@@ -15,7 +15,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from sereno import secretos
 
+
+SECRETS = ("refresh_token",)  # encrypted at rest with DPAPI (secretos.py)
 API = "https://api.spotify.com/v1"
 ACCOUNTS = "https://accounts.spotify.com"
 SCOPES = "user-read-playback-state user-modify-playback-state playlist-read-private"
@@ -60,7 +63,7 @@ class Spotify:
     def _load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                return json.load(f)
+                return secretos.opened(json.load(f), SECRETS)
         except (OSError, ValueError):
             return {}
 
@@ -69,7 +72,7 @@ class Spotify:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+            json.dump(secretos.protected(data, SECRETS), f)
         os.replace(tmp, self.path)
 
     def linked(self):

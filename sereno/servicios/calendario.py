@@ -11,6 +11,7 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 
+from sereno import secretos
 from sereno.asistente import reglas
 
 
@@ -126,7 +127,7 @@ class Calendar:
     def _creds(self):
         try:
             with open(self.creds_path, encoding="utf-8-sig") as f:
-                creds = json.load(f)
+                creds = secretos.opened(json.load(f), ("clave_app",))
             return creds["usuario"], creds["clave_app"], (creds.get("calendario") or "").lower()
         except (OSError, ValueError, KeyError):
             raise CalendarError(SETUP)

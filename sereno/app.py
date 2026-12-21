@@ -33,7 +33,7 @@ def setup(data_dir=None, config=None):
     """Builds the shared state. data_dir/config point data/ and panel-config.json elsewhere (the tests)."""
     global CONFIG, GAME, SESSIONS, MAIL, CALENDAR, GOOGLE_CALENDAR, REMINDERS, ROUTINES, SPOTIFY, VOICE, BRAIN
     from sereno import config as configuracion
-    from sereno import acciones, salud, traza
+    from sereno import acciones, salud, secretos, traza
     from sereno.acciones import confirmar
     from sereno.asistente import cerebro, ejemplos, llm, memoria
     from sereno.servicios import calendario, calendario_google, correo, musica, partida, recordatorios, rutinas, uso
@@ -43,6 +43,11 @@ def setup(data_dir=None, config=None):
     # data/ is git-ignored: a fresh clone run without instalar.bat does not have it, and every store writes there.
     os.makedirs(rutas.DATA, exist_ok=True)
     CONFIG = configuracion.load_config()
+    # Credentials written by hand (or by an older version) become DPAPI-protected on first start.
+    for name, fields in (("correo.json", ("clave_app",)), ("icloud.json", ("clave_app",)),
+                         ("google.json", ("client_secret", "refresh_token", "access_token")),
+                         ("spotify.json", ("refresh_token",))):
+        secretos.migrate(rutas.data(name), fields)
     uso.load()
     GAME = partida.GameMode()
     SESSIONS = partida.Sessions(rutas.data("partidas.json"))
@@ -76,9 +81,11 @@ def announce_health(source, text):
         VOICE.announce(text)
 
 
-def run_routine(item):
-    """ROUTINES' hook: runs the routine's order through the same path as a spoken one and says the reply."""
-    if CONFIG.get("private") or not CONFIG.get("voice", True) or GAME.on:
+def run_routine(item, force=False):
+    """ROUTINES' hook: runs the routine's order through the same path as a spoken one and says the reply.
+    force: the user asked for it right now («haz la rutina del briefing»), so private mode or the voice being off
+    does not skip it."""
+    if not force and (CONFIG.get("private") or not CONFIG.get("voice", True) or GAME.on):
         return
     from sereno.asistente import ordenes
     result = ordenes.ask(item["text"], source="routine")
@@ -106,14 +113,19 @@ def main(argv=None):
     setup()
     if len(argv) == 2 and argv[0] in ("--permitir", "--quitar"):
         return allow_device(argv[0], argv[1])
-    from sereno import vigilantes
+    from sereno import instancia, vigilantes
     from sereno.panel import servidor
     from sereno.windows import monitor, multimedia
 
+    # Two panels for the same config would fight over the microphone, data/ and the port: the second one steps back.
+    if not instancia.acquire(rutas.CONFIG):
+        print("Ya hay un panel de Sereno abierto con esta configuración.")
+        print("  Si quieres otro a la vez, arranca con otra SERENO_CONFIG o cierra el que está en marcha.")
+        return
     MEDIA = multimedia.MediaWatcher()
     STATS = monitor.Stats()
     VOICE.start()
     ROUTINES.start()
-    for watcher in (vigilantes.watch_games, vigilantes.watch_notifications, vigilantes.watch_mail):
-        threading.Thread(target=watcher, daemon=True).start()
+    for watcher in vigilantes.WATCHERS:
+        threading.Thread(target=vigilantes.supervised, args=(watcher,), daemon=True).start()
     servidor.serve(int(CONFIG["port"]))

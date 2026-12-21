@@ -163,7 +163,7 @@ class TraceTest(unittest.TestCase):
         self.assertIn("acción: web site=k.com", lines)
         self.assertIn("pantalla paso: pulsar botón «A» (k.com)", lines)
         self.assertIn("pantalla fin (stuck): Me he quedado…", lines)
-        self.assertFalse([l for l in lines if l.startswith("orden (")])
+        self.assertFalse([line for line in lines if line.startswith("orden (")])
         t.start("hola", "panel")
         t.finish("Qué tal")
         self.assertEqual(lines[-1], "orden (panel): hola | respuesta: Qué tal")

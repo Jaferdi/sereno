@@ -66,7 +66,7 @@ class BrainTraceTest(unittest.TestCase):
         patch = mock.patch.object(traza, "TRACE", traza.Trace())
         self.t = patch.start()
         self.addCleanup(patch.stop)
-        self.brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda l: None, ".")
+        self.brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".")
         out = {"respuesta": "", "acciones": [{"herramienta": "abrir_web", "consulta": "kick.com/imantado"}]}
         self.brain._think = lambda ctx, prompt: ({"structured_output": out}, "local")
 

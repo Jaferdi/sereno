@@ -11,16 +11,18 @@ import json
 import quopri
 import re
 
+from sereno import secretos
 from sereno.servicios.correo import comun
 
 
 # ---------------------------------------------------------------- credentials and IMAP
 
 def load_credentials(path):
-    """(user, app password) from data/correo.json, or None when it is missing or incomplete."""
+    """(user, app password) from data/correo.json, or None when it is missing or incomplete. The password may be
+    plain (as the user wrote it) or protected with DPAPI by secretos.migrate."""
     try:
         with open(path, encoding="utf-8-sig") as f:
-            data = json.load(f)
+            data = secretos.opened(json.load(f), ("clave_app",))
     except (OSError, ValueError):
         return None
     user, key = data.get("usuario"), data.get("clave_app")

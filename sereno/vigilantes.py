@@ -1,10 +1,31 @@
 """Background watchers: games, Windows notifications and mail."""
 import time
+import traceback
 
 from sereno import app, salud
 from sereno.acciones import buzon
 from sereno.servicios import correo, partida
 from sereno.windows import notificaciones
+
+
+def _detail(exc):
+    """One log line with the exception and the last frames of its traceback: str(exc) alone is often not enough."""
+    frames = traceback.format_exc(limit=2).strip().splitlines()
+    tail = frames[-2].strip() if len(frames) >= 2 else exc.__class__.__name__
+    return "%s (%s)" % (exc or exc.__class__.__name__, tail)
+
+
+def supervised(watcher, delay=5):
+    """Runs a watcher in a loop: if it ever comes out (a bug outside its own try, a broken driver...), the fall is
+    logged and recorded in salud and it is started again after a pause, instead of the thread dying in silence."""
+    name = getattr(watcher, "__name__", "vigilante")
+    while True:
+        try:
+            watcher()
+        except Exception as exc:
+            app.VOICE._log("%s ha dejado de vigilar: %s" % (name, _detail(exc)))
+            salud.SALUD.fail(name.replace("watch_", ""), str(exc))
+            time.sleep(delay)
 
 
 def watch_games():
@@ -28,7 +49,7 @@ def watch_games():
                     app.VOICE.announce(change[1])
             salud.SALUD.ok("games")
         except Exception as exc:
-            app.VOICE._log("vigilancia de juegos: %s" % exc)
+            app.VOICE._log("vigilancia de juegos: %s" % _detail(exc))
             salud.SALUD.fail("games", exc)
         time.sleep(10)
 
@@ -51,7 +72,7 @@ def watch_notifications():
                 app.VOICE.announce(line)
             salud.SALUD.ok("notifications")
         except Exception as exc:
-            app.VOICE._log("notificaciones: %s" % exc)
+            app.VOICE._log("notificaciones: %s" % _detail(exc))
             salud.SALUD.fail("notifications", exc)
             time.sleep(60)
 
@@ -85,5 +106,8 @@ def watch_mail():
             app.VOICE._log("correo: " + line)
             app.VOICE.announce(line)
         except Exception as exc:
-            app.VOICE._log("correo: %s" % exc)
+            app.VOICE._log("correo: %s" % _detail(exc))
             salud.SALUD.fail("mail", correo.ERRORS.get(getattr(exc, "kind", ""), exc))
+
+
+WATCHERS = (watch_games, watch_notifications, watch_mail)

@@ -5,6 +5,7 @@ import queue
 import re
 import threading
 import time
+import traceback
 
 from sereno import app, config, rutas, traza
 from sereno.acciones import web
@@ -213,7 +214,12 @@ class Voice:
             transcribe=self._transcribe, before_wake=reglas.BEFORE_WAKE,
             on_reject=lambda text: self._log("falsa activación, no era para mí: %s" % text),
             vad=self._vad(transcripcion), speaking=self._can_be_cut, on_barge=self._barge)
-        self.speaker = habla.Speaker(os.path.join(rutas.ROOT, "models", "kokoro"), app.CONFIG.get("tts_voice", "em_alex"))
+        try:
+            speed = float(app.CONFIG.get("tts_speed", 1.05))
+        except (TypeError, ValueError):
+            speed = 1.05
+        self.speaker = habla.Speaker(os.path.join(rutas.ROOT, "models", "kokoro"),
+                                     app.CONFIG.get("tts_voice", "em_alex"), speed=speed)
         threading.Thread(target=self._learn_names, daemon=True).start()
         threading.Thread(target=self._lab_loop, daemon=True).start()
 
@@ -508,6 +514,8 @@ class Voice:
         except Exception as exc:
             result = {"reply": "No he podido hacerlo: %s" % exc}
             traza.TRACE.add("error", "No he podido hacerlo: %s" % exc)
+            frames = traceback.format_exc(limit=3).strip().splitlines()
+            self._log("error: %s | %s" % (exc, " <- ".join(f.strip() for f in frames[-3:])))
         reply = result.get("reply", "")
         self._log("oído=%s | elegido=%s | respuesta=%s" % (" / ".join(texts), text, reply))
         thought = time.time()

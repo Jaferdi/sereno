@@ -54,5 +54,10 @@
  {"frase": "cada viernes a las seis de la tarde pon música", "acciones": [{"herramienta": "rutina", "hora": "18:00", "dias": "viernes", "texto": "pon música"}]},
  {"frase": "enséñame las rutinas que tengo", "acciones": [{"herramienta": "listar_rutinas"}]},
  {"frase": "qué te pedí ayer", "acciones": [{"herramienta": "historial", "que": "ayer"}]},
- {"frase": "contéstale a Marta que mañana lo miro", "acciones": [{"herramienta": "responder_correo", "destinatario": "Marta", "texto": "Hola Marta, mañana lo miro. Un saludo."}]}
+ {"frase": "contéstale a Marta que mañana lo miro", "acciones": [{"herramienta": "responder_correo", "destinatario": "Marta", "texto": "Hola Marta, mañana lo miro. Un saludo."}]},
+ {"frase": "quita el recordatorio de la pizza", "acciones": [{"herramienta": "cancelar_recordatorio", "texto": "la pizza"}]},
+ {"frase": "aplaza la pizza diez minutos", "acciones": [{"herramienta": "aplazar_recordatorio", "texto": "la pizza", "segundos": 600, "hora": null}]},
+ {"frase": "pausa las rutinas que me voy de viaje", "acciones": [{"herramienta": "gestionar_rutina", "que": "pausar", "texto": null}]},
+ {"frase": "haz la rutina del briefing ahora", "acciones": [{"herramienta": "gestionar_rutina", "que": "ejecutar", "texto": "el briefing"}]},
+ {"frase": "escribe a mi jefe que mañana llego tarde", "acciones": [{"herramienta": "enviar_correo", "destinatario": "mi jefe", "asunto": "Llego tarde mañana", "texto": "Hola, mañana llegaré tarde al trabajo. Disculpa las molestias."}]}
 ]

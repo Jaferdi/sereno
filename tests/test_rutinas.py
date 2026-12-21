@@ -2,7 +2,9 @@ import datetime
 import os
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -117,6 +119,45 @@ class RoutinesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.r.add("08:00", "   ")
 
+    def test_pause_is_remembered_and_stops_every_routine(self):
+        self.r.add("08:00", "buenos días")
+        self.assertTrue(self.r.pause(True))
+        self.at(MONDAY)
+        self.assertEqual(self.r.due(), [])
+        again = rutinas.Routines(path=self.path, clock=self.clock)
+        self.assertTrue(again.paused)
+        again.pause(False)
+        self.assertEqual(len(again.due()), 1)
+
+    def test_a_disabled_routine_is_skipped_until_enabled_again(self):
+        item = self.r.add("08:00", "pon música")
+        self.r.set_enabled(item["id"], False)
+        self.at(MONDAY)
+        self.assertEqual(self.r.due(), [])
+        self.assertIsNone(self.r.set_enabled(123456789, True))
+        again = rutinas.Routines(path=self.path, clock=self.clock)
+        self.assertFalse(again.list()[0]["enabled"])
+        again.set_enabled(item["id"], True)
+        self.assertEqual(len(again.due()), 1)
+
+    def test_still_due_up_to_half_an_hour_late(self):
+        self.r.add("08:00", "buenos días")
+        self.at(MONDAY.replace(hour=8, minute=20))
+        self.assertEqual(len(self.r.due()), 1)
+        other = rutinas.Routines(path=os.path.join(self.tmp.name, "otro.json"), clock=self.clock)
+        other.add("08:00", "buenos días")
+        self.at(MONDAY.replace(hour=8, minute=45))
+        self.assertEqual(other.due(), [])
+
+    def test_find_by_briefing_hour_or_text(self):
+        self.r.add("08:00", "buenos días")
+        self.r.add("18:00", "pon musica")
+        self.assertEqual(self.r.find("el briefing")["time"], "08:00")
+        self.assertEqual(self.r.find("de las 18:00")["time"], "18:00")
+        self.assertEqual(self.r.find("pon musica")["time"], "18:00")
+        self.assertIsNone(self.r.find("no existe nada de eso"))
+        self.assertIsNone(self.r.find(""))
+
 
 class RulesTest(unittest.TestCase):
     def test_routine_sentence(self):
@@ -142,6 +183,32 @@ class RulesTest(unittest.TestCase):
     def test_list_and_cancel(self):
         self.assertEqual(reglas.quick("¿qué rutinas tengo?", {}), {"do": "routines"})
         self.assertEqual(reglas.quick("cancela todas las rutinas", {})["do"], "cancel_routines")
+        self.assertEqual(reglas.quick("quita la rutina del briefing", {})["text"], "del briefing")
+        self.assertEqual(reglas.quick("borra la rutina a las 8", {})["time"], "08:00")
+
+    def test_pause_resume_run_and_toggle(self):
+        self.assertEqual(reglas.quick("pausa las rutinas", {}), {"do": "routine_pause", "on": True,
+                                                                 "say": "Rutinas en pausa."})
+        self.assertEqual(reglas.quick("reanuda las rutinas", {})["on"], False)
+        self.assertEqual(reglas.quick("haz la rutina del briefing", {}),
+                         {"do": "routine_run", "text": "del briefing"})
+        self.assertEqual(reglas.quick("desactiva la rutina de las 8", {}),
+                         {"do": "routine_enable", "on": False, "text": "de las 8"})
+        self.assertEqual(reglas.quick("activa la rutina de las 8", {})["on"], True)
+
+    def test_management_tool(self):
+        self.assertEqual(herramientas.to_intent("gestionar_rutina", {"que": "pausar", "texto": None}, {}),
+                         {"do": "routine_pause", "on": True})
+        self.assertEqual(herramientas.to_intent("gestionar_rutina", {"que": "reanudar", "texto": None}, {}),
+                         {"do": "routine_pause", "on": False})
+        self.assertEqual(herramientas.to_intent("gestionar_rutina", {"que": "ejecutar", "texto": "el briefing"}, {}),
+                         {"do": "routine_run", "text": "el briefing"})
+        self.assertEqual(herramientas.to_intent("gestionar_rutina", {"que": "desactivar", "texto": "de las 8"}, {}),
+                         {"do": "routine_enable", "on": False, "text": "de las 8"})
+        self.assertEqual(herramientas.to_intent("gestionar_rutina", {"que": "borrar", "texto": ""}, {}),
+                         {"do": "cancel_routines", "text": None, "time": None})
+        with self.assertRaises(ValueError):
+            herramientas.to_intent("gestionar_rutina", {"que": "volar", "texto": ""}, {})
 
     def test_tool_to_intent(self):
         intent = herramientas.to_intent("rutina", {"hora": "8:30", "dias": "entre semana", "texto": "buenos días"}, {})
@@ -173,6 +240,31 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(acciones.run({"do": "cancel_routines"})["reply"], "Rutinas borradas.")
         self.assertEqual(acciones.run({"do": "routines"})["reply"], "No tienes rutinas programadas.")
         self.assertEqual(acciones.run({"do": "cancel_routines"})["reply"], "No tenías rutinas programadas.")
+
+    def test_pause_toggle_delete_one_and_run_now(self):
+        acciones.run(reglas.quick("todos los días a las 8 dame el briefing", {}))
+        acciones.run(reglas.quick("cada viernes a las 18:00 pon música", {}))
+        self.assertEqual(acciones.run({"do": "routine_pause", "on": True})["reply"], "Rutinas en pausa.")
+        self.assertIn("pausa", acciones.run({"do": "routines"})["reply"])
+        self.assertEqual(acciones.run({"do": "routine_pause", "on": False})["reply"], "Rutinas reanudadas.")
+        self.assertIn("Rutina desactivada", acciones.run({"do": "routine_enable", "on": False, "text": "el briefing"})["reply"])
+        self.assertEqual(acciones.run({"do": "routine_enable", "on": True, "text": "no existe"})["reply"],
+                         "No encuentro esa rutina.")
+        self.assertIn("Rutina borrada", acciones.run({"do": "cancel_routines", "text": "el briefing"})["reply"])
+        self.assertEqual([r["text"] for r in app.ROUTINES.list()], ["pon musica"])
+        self.assertEqual(acciones.run({"do": "cancel_routines", "text": "no existe"})["reply"],
+                         "No encuentro esa rutina.")
+        with mock.patch.object(app, "run_routine") as run:
+            reply = acciones.run({"do": "routine_run", "text": "pon musica"})["reply"]
+            self.assertIn("Vale, hago la rutina", reply)
+            for _ in range(50):
+                if run.called:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(run.called)
+            self.assertEqual(run.call_args[0][0]["text"], "pon musica")
+            self.assertIs(run.call_args[1].get("force"), True)
+        self.assertEqual(acciones.run({"do": "routine_run", "text": "no existe"})["reply"], "No encuentro esa rutina.")
 
 
 if __name__ == "__main__":

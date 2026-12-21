@@ -4,9 +4,10 @@ The values are validated here, not in the HTML: the form is only a convenience, 
 /api/settings is checked again. Some keys take effect at once (voice, notices, cut-off, city, Claude); the model
 names, the transcription model and the wake word are read when the panel starts, so the page says so."""
 import ipaddress
+import os
 import re
 
-from sereno import app, config
+from sereno import app, config, rutas
 from sereno.asistente import llm
 from sereno.windows import arranque
 
@@ -15,13 +16,40 @@ BOOLS = ("voice", "avisar_correo", "avisar_notificaciones", "pc_voice", "spotify
          "memoria_por_significado", "claude_prearranque", "claude")
 STT = ("auto", "int8", "fp32")
 CUT = {"no": False, "auto": "auto", "si": True}
-# Read once at start-up (voice.Listener, the loading Brain, llm.Embedder): a change waits for a restart.
-RESTART = ("wake_word", "local_model", "embedding_model", "stt_precision")
+SPEED = (0.7, 1.4)
+THRESHOLD = (0.3, 0.95)
+# Read once at start-up (voice.Listener, the loading Brain, llm.Embedder, the Kokoro Speaker): needs a restart.
+RESTART = ("wake_word", "local_model", "embedding_model", "stt_precision", "tts_voice", "tts_speed",
+           "wake_threshold")
 DEFAULTS = dict({"ciudad": "", "wake_word": "jarvis", "local_model": config.LOCAL_MODEL,
-                 "embedding_model": llm.EMBEDDING_MODEL, "cortar_hablando": False, "stt_precision": "auto"},
+                 "embedding_model": llm.EMBEDDING_MODEL, "cortar_hablando": False, "stt_precision": "auto",
+                 "mic": "", "tts_voice": "em_alex", "tts_speed": 1.05, "wake_threshold": 0.7},
                 **{k: True for k in BOOLS})
 PIN = re.compile(r"^\d{4,12}$")
 TRUTHY = ("1", "true", "si", "on", "yes")
+
+
+def voices():
+    """The voices installed with Kokoro (voices-v1.0.bin); the Spanish ones start with «e»."""
+    path = os.path.join(rutas.ROOT, "models", "kokoro", "voices-v1.0.bin")
+    try:
+        import numpy as np
+        with np.load(path) as f:
+            found = sorted(str(k) for k in f.files)
+        if found:
+            return found
+    except Exception:
+        pass
+    return ["ef_dora", "em_alex", "em_santa"]
+
+
+def microphones():
+    """The PC's microphones by name (for the picker); empty when Windows cannot say right now."""
+    try:
+        from sereno.voz import microfono
+        return [name for _, name in microfono.microphones()]
+    except Exception:
+        return []
 
 
 def _cut_value(value):
@@ -37,6 +65,18 @@ def snapshot():
     data.update({k: bool(cfg.get(k, DEFAULTS[k])) for k in BOOLS})
     data["cortar_hablando"] = _cut_value(cfg.get("cortar_hablando", False))
     data["stt_precision"] = cfg.get("stt_precision", "auto") if cfg.get("stt_precision") in STT else "auto"
+    data["mic"] = cfg.get("mic", "") or ""
+    data["tts_voice"] = cfg.get("tts_voice", "em_alex") or "em_alex"
+    try:
+        data["tts_speed"] = float(cfg.get("tts_speed", 1.05))
+    except (TypeError, ValueError):
+        data["tts_speed"] = 1.05
+    try:
+        data["wake_threshold"] = float(cfg.get("wake_threshold", 0.7))
+    except (TypeError, ValueError):
+        data["wake_threshold"] = 0.7
+    data["voices"] = voices()
+    data["microphones"] = microphones()
     data["allowed_ips"] = sorted(cfg.get("allowed_ips", []))
     data["port"] = cfg.get("port", 8800)
     data["restart"] = list(RESTART)
@@ -91,6 +131,31 @@ def apply(form, token=None, startup=None):
                 errors.append("Valor no válido para cortar al hablar.")
             elif _cut_value(cfg.get("cortar_hablando", False)) != value:
                 updates["cortar_hablando"] = CUT[value]
+        if "mic" in form:
+            value = " ".join(str(form["mic"]).split())
+            if len(value) > 80:
+                errors.append("El nombre del micrófono es demasiado largo.")
+            elif (cfg.get("mic", "") or "") != value:
+                updates["mic"] = value
+        if "tts_voice" in form:
+            value = str(form["tts_voice"]).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_]{2,40}", value):
+                errors.append("Voz no válida.")
+            elif cfg.get("tts_voice", "em_alex") != value:
+                updates["tts_voice"] = value
+        for key, bounds, label in (("tts_speed", SPEED, "La velocidad de la voz"),
+                                   ("wake_threshold", THRESHOLD, "El umbral de activación")):
+            if key not in form:
+                continue
+            try:
+                value = round(float(str(form[key]).replace(",", ".")), 2)
+            except ValueError:
+                errors.append("%s debe ser un número." % label)
+                continue
+            if not bounds[0] <= value <= bounds[1]:
+                errors.append("%s debe estar entre %s y %s." % (label, bounds[0], bounds[1]))
+            elif float(cfg.get(key, DEFAULTS[key])) != value:
+                updates[key] = value
         # Allowed devices: the file's list wins (server.py --permitir may have edited it while the panel ran).
         ips = set(config.allowed_ips())
         add, remove = str(form.get("add_ip", "")).strip(), str(form.get("remove_ip", "")).strip()
@@ -113,14 +178,15 @@ def apply(form, token=None, startup=None):
         # PIN: asked to be typed twice with the current one; sessions on other devices end when it changes.
         new_pin = str(form.get("pin_nueva", "")).strip()
         if new_pin:
-            if not config.same_secret(str(form.get("pin_actual", "")).strip(), cfg.get("pin", "")):
+            if not config.verify_pin(str(form.get("pin_actual", "")).strip(), cfg.get("pin", "")):
                 errors.append("El PIN actual no es correcto.")
             elif not PIN.fullmatch(new_pin):
                 errors.append("El PIN nuevo debe tener entre 4 y 12 cifras.")
             else:
-                updates["pin"] = new_pin
+                updates["pin"] = config.hash_pin(new_pin)
                 if token:
-                    updates["tokens"] = [t for t in cfg.get("tokens", []) if config.same_secret(t, token)]
+                    updates["tokens"] = [t for t in cfg.get("tokens", [])
+                                         if config.same_secret(token, config.token_id(t) or "")]
         autostart = None
         if "autostart" in form:
             autostart = str(form["autostart"]).strip().lower() in TRUTHY

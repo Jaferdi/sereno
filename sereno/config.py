@@ -1,4 +1,5 @@
 """panel-config.json: defaults, loading and saving, and who may open the panel (allowed IPs, host names)."""
+import hashlib
 import json
 import os
 import secrets
@@ -8,7 +9,10 @@ import time
 from sereno import app, rutas
 
 
-CONFIG_VERSION = 4
+CONFIG_VERSION = 5
+SESSION_DAYS = 30  # a device logged into the panel stays in for this long, then asks for the PIN again
+PIN_ITERATIONS = 150000
+PIN_PREFIX = "pbkdf2_sha256"
 LOCAL_MODEL = "nemotron-3.5-bolt-e4b-artemis"  # in LM Studio; panel-config.json "local_model" picks another
 
 DEFAULT_ACTIONS = [
@@ -73,11 +77,17 @@ def load_config():
     if cfg.get("version", 1) < 3:
         cfg["actions"] = DEFAULT_ACTIONS
         changed = True
-    if cfg.get("version", 1) < CONFIG_VERSION:
+    if cfg.get("version", 1) < 4:
         # Version 4 only adds the Discord buttons: keep the user's own buttons.
         ids = {a["id"] for a in cfg["actions"]}
         cfg["actions"] += [a for a in DEFAULT_ACTIONS
                            if a["id"] in ("discordmute", "discorddeafen") and a["id"] not in ids]
+        cfg["version"] = 4
+        changed = True
+    if cfg.get("version", 1) < 5:
+        # Version 5 hashes the PIN: the file no longer carries it in clear text.
+        if not str(cfg.get("pin", "")).startswith(PIN_PREFIX + "$"):
+            cfg["pin"] = hash_pin(cfg.get("pin", ""))
         cfg["version"] = CONFIG_VERSION
         changed = True
     if changed:
@@ -174,3 +184,54 @@ def lan_ip():
 def same_secret(a, b):
     """compare_digest raises on non-ASCII str or a PIN stored as a number in the JSON; compare bytes instead."""
     return secrets.compare_digest(str(a).encode("utf-8"), str(b).encode("utf-8"))
+
+
+def hash_pin(pin, salt=None):
+    """The PIN as «pbkdf2_sha256$iterations$salt$hash»: data/ and panel-config.json stay yours in git, but the file no
+    longer shows the PIN in clear text."""
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", str(pin).encode("utf-8"), salt, PIN_ITERATIONS)
+    return "%s$%d$%s$%s" % (PIN_PREFIX, PIN_ITERATIONS, salt.hex(), digest.hex())
+
+
+def verify_pin(pin, stored):
+    """True when pin matches stored: a pbkdf2 hash, or the plain PIN / number an older config or the tests still hold."""
+    stored = str(stored)
+    if stored.startswith(PIN_PREFIX + "$"):
+        try:
+            _, iterations, salt, expected = stored.split("$")
+            digest = hashlib.pbkdf2_hmac("sha256", str(pin).encode("utf-8"), bytes.fromhex(salt), int(iterations))
+        except (ValueError, TypeError):
+            return False
+        return secrets.compare_digest(digest.hex(), expected)
+    return same_secret(pin, stored)
+
+
+# ---------------------------------------------------------------- sessions
+# Each login adds an entry to CONFIG["tokens"]: {"id": <cookie value>, "at": <when>, "until": <when it stops working>}.
+# A bare string in the list is a session without an expiry (older configs and the tests): it still works.
+
+def token_entry(token, now=None):
+    now = time.time() if now is None else now
+    return {"id": token, "at": int(now), "until": int(now + SESSION_DAYS * 86400)}
+
+
+def token_id(entry):
+    return entry.get("id") if isinstance(entry, dict) else entry
+
+
+def valid_tokens(tokens, now=None):
+    """The cookie values inside a token list that have not expired."""
+    now = time.time() if now is None else now
+    out = []
+    for entry in tokens or []:
+        if isinstance(entry, dict):
+            if entry.get("id") and (not entry.get("until") or now < entry["until"]):
+                out.append(entry["id"])
+        elif entry:
+            out.append(entry)
+    return out
+
+
+def token_valid(tokens, token, now=None):
+    return bool(token) and any(same_secret(token, t) for t in valid_tokens(tokens, now))

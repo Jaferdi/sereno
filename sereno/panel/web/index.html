@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Panel">
 <meta name="theme-color" content="#05080d">
+<link rel="manifest" href="/manifest.json">
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -968,9 +969,13 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
     { sec: "General" },
     { k: "ciudad", label: "Ciudad para el tiempo", type: "text", ph: "Granada" },
     { k: "wake_word", label: "Palabra de activación", type: "text", restart: true },
+    { k: "wake_threshold", label: "Sensibilidad de la palabra", type: "number", min: 0.3, max: 0.95, step: 0.05, restart: true },
+    { k: "mic", label: "Micrófono", type: "select", from: "microphones", blank: "Automático (el mejor disponible)" },
     { k: "voice", label: "Escuchar la palabra de activación", type: "check" },
     { k: "cortar_hablando", label: "Cortarme si hablo encima", type: "select", opts: [["no", "No"], ["auto", "Solo con cascos"], ["si", "Siempre"]] },
     { k: "pc_voice", label: "Hablar por la voz del PC", type: "check" },
+    { k: "tts_voice", label: "Voz de Kokoro", type: "select", from: "voices", restart: true },
+    { k: "tts_speed", label: "Velocidad de la voz", type: "number", min: 0.7, max: 1.4, step: 0.05, restart: true },
     { k: "avisar_correo", label: "Avisarme del correo importante", type: "check" },
     { k: "avisar_notificaciones", label: "Leer las notificaciones de Windows", type: "check" },
     { sec: "Inteligencia" },
@@ -1005,7 +1010,13 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
       if (f.type === "check") { inp = setEl("input"); inp.type = "checkbox"; inp.checked = !!d[f.k]; }
       else if (f.type === "select") {
         inp = setEl("select");
-        f.opts.forEach(function (o) { var op = setEl("option", "", o[1]); op.value = o[0]; if (d[f.k] === o[0]) op.selected = true; inp.appendChild(op); });
+        var opts = f.from ? (d[f.from] || []).map(function (name) { return [name, name]; }) : (f.opts || []);
+        if (f.blank) opts = [["", f.blank]].concat(opts);
+        if (opts.length && d[f.k] && !opts.some(function (o) { return o[0] === d[f.k]; })) opts.push([d[f.k], d[f.k] + " (guardado)"]);
+        opts.forEach(function (o) { var op = setEl("option", "", o[1]); op.value = o[0]; if (d[f.k] === o[0]) op.selected = true; inp.appendChild(op); });
+      } else if (f.type === "number") {
+        inp = setEl("input"); inp.type = "number"; inp.min = f.min; inp.max = f.max; inp.step = f.step; inp.value = d[f.k];
+        inp.setAttribute("inputmode", "decimal");
       } else {
         inp = setEl("input"); inp.type = "text"; inp.spellcheck = false; inp.autocomplete = "off";
         inp.value = d[f.k] || ""; if (f.ph) inp.placeholder = f.ph;
@@ -1040,6 +1051,14 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
     pinRow.appendChild(pa); pinRow.appendChild(pn);
     box.appendChild(setEl("div", "snote", "Cambiar el PIN cierra la sesión en los demás dispositivos."));
     box.appendChild(pinRow);
+    var ses = setEl("div", "pinrow");
+    var out = setEl("button", "sbtn alt", "Cerrar mi sesión");
+    out.onclick = function () { logout(false); };
+    var outAll = setEl("button", "sbtn alt", "Cerrar sesión en todos los dispositivos");
+    outAll.onclick = function () {
+      if (window.confirm("¿Cerrar la sesión en todos los dispositivos? Tendrás que volver a poner el PIN en cada uno.")) logout(true);
+    };
+    ses.appendChild(out); ses.appendChild(outAll); box.appendChild(ses);
     // system
     box.appendChild(setEl("div", "seth", "Sistema"));
     var auto = setEl("label", "srow"), autoLab = setEl("span", "sl", "Arrancar con Windows");
@@ -1047,6 +1066,10 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
     var autoIn = setEl("input"); autoIn.type = "checkbox"; autoIn.id = "set-autostart"; autoIn.checked = !!d.autostart;
     auto.appendChild(autoLab); auto.appendChild(autoIn); box.appendChild(auto);
     box.appendChild(setEl("div", "snote", "Puerto del panel: " + (d.port || 8800) + " (se cambia en panel-config.json)."));
+    var diagBtn = setEl("button", "sbtn alt", "Descargar diagnóstico");
+    diagBtn.onclick = descargarDiagnostico;
+    box.appendChild(diagBtn);
+    box.appendChild(setEl("div", "snote", "Un ZIP con el estado, la salud, la configuración sin secretos y los últimos registros, para entender un fallo."));
     var save = setEl("button", "sbtn", "Guardar cambios");
     save.onclick = saveAjustes; box.appendChild(save);
   }
@@ -1060,6 +1083,24 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
         $("set-msg").textContent += " Algunos cambios se aplican al reiniciar.";
       }
     });
+  }
+  function logout(all) {
+    req("POST", "/api/logout", all ? "all=1" : "", function (status) {
+      if (status === 200) location.reload();
+    });
+  }
+  function descargarDiagnostico() {
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/diag", true);
+    x.responseType = "blob";
+    x.onload = function () {
+      if (x.status === 401) { showLogin(true); return; }
+      if (x.status !== 200) { setMsg = "No he podido preparar el diagnóstico."; setMsgBad = true; loadAjustes(); return; }
+      var a = document.createElement("a"), url = URL.createObjectURL(x.response);
+      a.href = url; a.download = "sereno-diagnostico.zip"; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+    };
+    x.send();
   }
   function saveAjustes() {
     var body = [];
