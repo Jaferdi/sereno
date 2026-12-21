@@ -4,7 +4,7 @@ import subprocess
 import threading
 from urllib.parse import quote_plus
 
-from sereno import app
+from sereno import app, traza
 from sereno.acciones import action, en_pantalla
 from sereno.asistente import reglas
 from sereno.windows import archivos, ventanas
@@ -47,5 +47,6 @@ def open_web(intent):
     if programa:
         return archivos.open_program(programa, reglas.best_match)
     os.startfile(ventanas.web_url(intent["site"], WEBS))
-    threading.Thread(target=en_pantalla.watch_opened, args=(intent["site"], app.VOICE.announce), daemon=True).start()
+    threading.Thread(target=en_pantalla.watch_opened, args=(intent["site"], app.VOICE.announce),
+                     kwargs={"order": traza.TRACE.current()}, daemon=True).start()
     return intent.get("say") or "Abriendo %s." % intent["site"]

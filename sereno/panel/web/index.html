@@ -193,6 +193,26 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 .mrow.muted .mute { color: var(--red); border-color: rgba(255,77,94,.6); background: rgba(80,14,28,.5); }
 .empty { color: var(--dim); text-align: center; font-size: 14px; }
 
+/* ---------- orders page ---------- */
+#p-ordenes { grid-template-rows: 1fr; }
+.traza { overflow-y: auto; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 8px; -webkit-user-select: text; user-select: text; }
+.ord { border: 1px solid var(--edge); border-left: 3px solid var(--dim); border-radius: 10px; padding: 7px 10px; background: var(--glass2); flex: none; }
+.ord.st-running { border-left-color: var(--cyan); box-shadow: 0 0 12px rgba(41,231,255,.25); }
+.ord.st-done { border-left-color: var(--green); } .ord.st-waiting, .ord.st-stopped { border-left-color: var(--amber); }
+.ord.st-failed { border-left-color: var(--red); } .ord.st-ignored { opacity: .6; }
+.oh { display: flex; gap: 8px; align-items: baseline; cursor: pointer; } .oh .otext { flex: 1; font-size: 16px; font-weight: 700; word-break: break-word; }
+.oh .ot, .ometa .times { font-family: var(--num); font-size: 11px; color: var(--dim); }
+.ost, .osrc, .who { font-size: 10px; letter-spacing: 1.5px; font-weight: 700; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--edge); }
+.st-running .ost { color: var(--cyan); } .st-done .ost { color: var(--green); } .st-waiting .ost, .st-stopped .ost { color: var(--amber); } .st-failed .ost { color: var(--red); }
+.oheard, .ometa { font-size: 12px; color: var(--dim); margin-top: 3px; } .ometa { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.oev { list-style: none; margin: 6px 0 0; padding: 0; font-size: 13px; line-height: 1.35; word-break: break-word; }
+.oev li i { font-style: normal; font-family: var(--num); font-size: 10px; color: var(--dim); margin-right: 6px; }
+.oev .k-error { color: var(--red); } .oev .k-end { color: var(--amber); font-weight: 700; }
+.oev .last { color: var(--text); } .ord.st-running .oev .last { animation: blink 1.6s ease-in-out infinite; }
+.oev .more { color: var(--dim); }
+.oreply { margin-top: 5px; font-size: 13px; color: var(--cyan); word-break: break-word; }
+@keyframes blink { 50% { opacity: .45; } }
+
 /* ---------- games page: tools + Steam covers ---------- */
 #p-juego { grid-template-rows: auto 1fr; gap: var(--gap); }
 .jtools { display: grid; gap: var(--gap); }
@@ -343,6 +363,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
       <button data-p="juego">Juegos</button>
       <button data-p="atajos">Atajos</button>
       <button data-p="sistema">Sistema</button>
+      <button data-p="ordenes">Órdenes</button>
       <button id="aibtn" aria-label="Asistente"><span></span></button>
     </nav>
     <div id="pages">
@@ -368,6 +389,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
       </section>
       <section class="page grid" id="p-atajos"></section>
       <section class="page grid" id="p-sistema"></section>
+      <section class="page" id="p-ordenes"><div class="panel traza" id="traza"><div class="empty">Aún no hay órdenes</div></div></section>
     </div>
   </main>
 </div>
@@ -413,7 +435,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
   var offset = 0, loaded = false, failures = 0, loginOpen = false, volTouchedAt = 0, volTimer = null;
   var tiles = {}, playing = null, coverId = null, lastTouch = Date.now(), saverOn = false;
   var hist = { cpu: [], gpu: [], down: [], up: [] }, HIST = 60;
-  var page = "musica", lastState = null, audioTimer = null, audioKey = "", mixRows = {}, games = null, gamesAt = 0;
+  var page = "musica", lastState = null, audioTimer = null, trazaTimer = null, trazaSeq = -1, trazaOpen = {}, lastOrders = [], audioKey = "", mixRows = {}, games = null, gamesAt = 0;
   var uiVersion = 0, CALM_AFTER = 15000, isCalm = false, lastPoll = 0, voiceOn = store("voz") !== "0", lastAlert = +(store("alerta") || 0), speechReady = false;
 
   // Own line icons (24x24) so every button shares the HUD look; emoji stays as fallback for custom actions.
@@ -809,6 +831,8 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
     store("tab", p);
     clearInterval(audioTimer);
     if (p === "audio") { loadAudio(); audioTimer = setInterval(function () { if (!saverOn && !document.hidden) loadAudio(); }, 2000); }
+    clearInterval(trazaTimer);
+    if (p === "ordenes") { loadTraza(); trazaTimer = setInterval(function () { if (!saverOn && !document.hidden) loadTraza(); }, 1000); }
     if (p === "juego") { if (!games || Date.now() - gamesAt > 300000) loadGames(); else layoutGames(); }
   }
   var tabBtns = $("tabs").querySelectorAll("button[data-p]");
@@ -816,6 +840,77 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
 
   function svg(name) { return '<svg viewBox="0 0 24 24">' + ICONS[name] + "</svg>"; }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+
+  // ---------- orders page ----------
+  var ORD_STATE = { running: "EN CURSO", done: "HECHO", waiting: "ESPERA", stopped: "PARADO", failed: "FALLO", ignored: "IGNORADA" };
+  var ORD_SRC = { voice: "VOZ", panel: "PANEL", notice: "AVISO" };
+  var ORD_WHO = { reglas: "REGLAS", local: "LOCAL", claude: "CLAUDE" };
+  var ORD_TIME = { transcripcion: "transcripción", cerebro: "cerebro", accion: "acción", voz: "voz", cerebro_y_accion: "cerebro y acción" };
+  var ORD_END = { done: "terminado", closed: "ventana cerrada", pay: "ha llegado al pago (pagas tú)", risk: "espera tu sí (paso delicado)",
+    login: "espera que inicies sesión", front: "espera permiso para poner la ventana delante", other_site: "espera tu sí (otra web)",
+    stopped: "parado por ti", stuck: "atascado", max_steps: "máximo de pasos", no_controls: "sin controles en la ventana",
+    gone: "el control ya no está", failed: "falló el paso", error: "error" };
+  var ORD_STEP = { plan: "plan: ", step: "→ ", refused: "✕ rechazado: ", failed: "✕ ", unchanged: "= sin cambios ", site: "sitio: ", start: "empieza: " };
+  var ORD_KIND = { decision: "decide: ", action: "acción: ", error: "⚠ ", note: "· ", say: "dice: " };
+  function loadTraza() {
+    req("GET", "/api/traza?since=" + trazaSeq, null, function (status, d) {
+      if (status === 401) { showLogin(true); return; }
+      if (status === 404) { trazaSeq = -1; lastOrders = []; $("traza").innerHTML = '<div class="empty">Reinicia el panel para ver las órdenes.</div>'; return; }
+      if (status === 200 && d && d.changed) { trazaSeq = d.seq; lastOrders = d.orders; renderTraza(d.orders); }
+    });
+  }
+  function ordEl(tag, cls, txt) {
+    var el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (txt !== undefined) el.textContent = txt;
+    return el;
+  }
+  function ordEventText(e) {
+    var d = e.data || {};
+    if (e.kind === "end") return "■ Se para: " + (ORD_END[d.why] || d.why || "") + (e.text ? " — " + e.text : "");
+    if (e.kind === "screen") return (ORD_STEP[d.step] || "") + e.text + (d.site && d.step === "step" ? " (" + d.site + ")" : "");
+    return (ORD_KIND[e.kind] || "") + e.text;
+  }
+  function renderTraza(orders) {
+    var box = $("traza"), top = box.scrollTop;
+    box.innerHTML = "";
+    if (!orders.length) { box.innerHTML = '<div class="empty">Aún no hay órdenes</div>'; return; }
+    for (var i = 0; i < orders.length; i++) {
+      var o = orders[i], evs = o.events || [], t = new Date(o.at * 1000);
+      var card = ordEl("div", "ord st-" + o.state);
+      card.setAttribute("data-id", o.id);
+      card.setAttribute("data-events", evs.length);
+      var open = trazaOpen[o.id] !== undefined ? trazaOpen[o.id] : (i === 0 || o.state === "running" || o.state === "waiting" || o.state === "failed");
+      var head = ordEl("div", "oh");
+      head.appendChild(ordEl("span", "ot", pad(t.getHours()) + ":" + pad(t.getMinutes()) + ":" + pad(t.getSeconds())));
+      head.appendChild(ordEl("span", "osrc", ORD_SRC[o.source] || o.source));
+      head.appendChild(ordEl("span", "otext", o.text));
+      head.appendChild(ordEl("span", "ost", ORD_STATE[o.state] || o.state));
+      head.onclick = (function (id, was) { return function () { trazaOpen[id] = !was; renderTraza(lastOrders); }; })(o.id, open);
+      card.appendChild(head);
+      var heard = o.heard || [];
+      if (heard.length > 1 || (heard.length === 1 && heard[0] !== o.text)) card.appendChild(ordEl("div", "oheard", "oído: " + heard.join(" / ")));
+      var meta = ordEl("div", "ometa"), parts = [];
+      if (o.who) meta.appendChild(ordEl("span", "who", ORD_WHO[o.who] || o.who));
+      for (var k in (o.times || {})) parts.push((ORD_TIME[k] || k) + " " + o.times[k] + " s");
+      if (parts.length) meta.appendChild(ordEl("span", "times", parts.join(" · ")));
+      if (meta.childNodes.length) card.appendChild(meta);
+      if (evs.length) {
+        var list = ordEl("ol", "oev");
+        if (open && o.dropped > 0) list.appendChild(ordEl("li", "more", "… " + o.dropped + " pasos anteriores"));
+        for (var j = open ? 0 : evs.length - 1; j < evs.length; j++) {
+          var e = evs[j], li = ordEl("li", "k-" + e.kind + (j === evs.length - 1 ? " last" : ""));
+          li.appendChild(ordEl("i", "", "+" + e.t + " s"));
+          li.appendChild(document.createTextNode(ordEventText(e)));
+          list.appendChild(li);
+        }
+        card.appendChild(list);
+      }
+      if (open && o.reply) card.appendChild(ordEl("div", "oreply", "→ " + o.reply));
+      box.appendChild(card);
+    }
+    box.scrollTop = top;
+  }
 
   // ---------- audio page ----------
   var DEV_ICON = { headset: "headset", monitor: "monitor", pad: "pad", speaker: "speaker" };

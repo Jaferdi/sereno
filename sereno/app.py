@@ -34,7 +34,7 @@ def setup(data_dir=None, config=None):
     from sereno import config as configuracion
     from sereno import acciones
     from sereno.acciones import confirmar
-    from sereno.asistente import cerebro, llm, memoria
+    from sereno.asistente import cerebro, ejemplos, llm, memoria
     from sereno.servicios import calendario, calendario_google, correo, musica, partida, recordatorios, uso
     from sereno.voz import puente
 
@@ -58,7 +58,9 @@ def setup(data_dir=None, config=None):
                               model=CONFIG.get("embedding_model", llm.EMBEDDING_MODEL),
                               ready=lambda: CONFIG.get("memoria_por_significado", True) and not GAME.on)),
                           local_model=CONFIG.get("local_model", configuracion.LOCAL_MODEL),
-                          use_local=lambda: not GAME.on, prestart_always=CONFIG.get("claude_prearranque", True))
+                          use_local=lambda: not GAME.on, prestart_always=CONFIG.get("claude_prearranque", True),
+                          examples=ejemplos.Examples(llm.Embedder(
+                              model=CONFIG.get("embedding_model", llm.EMBEDDING_MODEL), ready=lambda: not GAME.on)))
     SPOTIFY = musica.Spotify(rutas.data("spotify.json"),
                              "http://127.0.0.1:%d/spotify/callback" % CONFIG.get("port", 8800),
                              prefer_pc=lambda: CONFIG.get("spotify_pc", True), can_open=lambda: not GAME.on)

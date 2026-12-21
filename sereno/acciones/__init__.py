@@ -14,6 +14,8 @@ A handler is registered with @action("do", ...) and returns:
 the one place that decides what cannot be done without asking: acciones/confirmar.py parks those.
 """
 
+from sereno import traza
+
 _REGISTRY = {}
 
 
@@ -31,7 +33,12 @@ def action(*names, confirm=False):
 def run(intent):
     """Runs the intent and returns {"reply", "ok", ...}. An unknown "do" only says the intent's "say"."""
     fn, _ = _REGISTRY.get(intent.get("do"), (None, None))
-    out = fn(intent) if fn else None
+    traza.TRACE.add("action", traza.args_text(intent))
+    try:
+        out = fn(intent) if fn else None
+    except Exception as exc:
+        traza.TRACE.add("error", "%s: %s" % (intent.get("do"), exc or exc.__class__.__name__))
+        raise
     if isinstance(out, dict) and "reply" in out:
         return out
     extra = dict(out) if isinstance(out, dict) else {}

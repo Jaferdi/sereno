@@ -6,7 +6,7 @@ import re
 import threading
 import time
 
-from sereno import app, config, rutas
+from sereno import app, config, rutas, traza
 from sereno.acciones import web
 from sereno.asistente import cerebro, laboratorio, nombres, ordenes, reglas
 from sereno.servicios import juegos
@@ -38,6 +38,9 @@ VERIFIER = os.path.join(rutas.DATA, "verificador.pkl")
 # Seconds after a quiet move during which the next one needs no wake word.
 NAV_WINDOW = 8
 REPEAT_NAV = re.compile(r"^(?:y )?(?:mas|otra vez|otra|sigue|mas todavia)$")
+# A letter Spanish never writes: Parakeet turns room noise heard without the wake word into a word of another
+# language («tři»), and as a follow-up it reached Claude, who asked what it meant.
+FOREIGN = re.compile(r"[^\W\d_a-zñáéíóúü]", re.I)
 
 CHIMES = {"wake": ((784, 0.0), (1175, 0.07)), "miss": ((587, 0.0), (440, 0.09)), "ok": ((988, 0.0),),
           "alarm": ((659, 0.0), (880, 0.12), (1319, 0.24))}
@@ -457,6 +460,7 @@ class Voice:
                 self._log("seguimiento: no oí nada")
                 return
         self._log("activado pero no entendí nada")
+        traza.TRACE.ignored("", "voice", (), "activado pero no entendí nada")
         self._beep("miss")
 
     def _log(self, line):
@@ -476,6 +480,12 @@ class Voice:
             ctx = ordenes.assistant_context()
             text = next((t for t in texts if reglas.interpret(t, ctx).get("do")), texts[0])
         nav_turn, self.nav_turn = self.nav_turn, False
+        if not getattr(self.listener, "woke", True) and FOREIGN.search(text):
+            self._log("seguimiento: ignoro «%s»" % text)
+            traza.TRACE.ignored(text, "voice", texts, "seguimiento sin «Jarvis» en otro idioma")
+            with self.lock:
+                self.listening, self.conv_until = False, 0.0
+            return
         if nav_turn and not getattr(self.listener, "woke", True):
             said = reglas.clean(text)
             if REPEAT_NAV.match(said) and self.last_nav:
@@ -483,11 +493,13 @@ class Voice:
             elif not reglas.nav(said):
                 # Opened without the wake word: friends' chat or a video must not become an order.
                 self._log("navegación: ignoro «%s»" % text)
+                traza.TRACE.ignored(text, "voice", texts, "seguimiento sin «Jarvis» que no era un movimiento")
                 with self.lock:
                     self.listening, self.conv_until = False, 0.0
                 return
         with self.lock:
             self.listening, self.thinking = False, True
+        order = traza.TRACE.start(text, "voice", heard=texts)
         started = time.time()
         # With the PC's voice, a reply with no actions is spoken while the brain is still writing it.
         live = SpokenStream(self) if app.CONFIG.get("pc_voice", True) and getattr(self.speaker, "tts", None) else None
@@ -495,6 +507,7 @@ class Voice:
             result = ordenes.ask(text, alts=texts[1:], on_sentence=live.feed if live else None)
         except Exception as exc:
             result = {"reply": "No he podido hacerlo: %s" % exc}
+            traza.TRACE.add("error", "No he podido hacerlo: %s" % exc)
         reply = result.get("reply", "")
         self._log("oído=%s | elegido=%s | respuesta=%s" % (" / ".join(texts), text, reply))
         thought = time.time()
@@ -510,6 +523,9 @@ class Voice:
             voice = self.say(reply) if reply else {}
         self._log("tiempos: transcripción %.1f s, cerebro y acción %.1f s, voz %.1f s" % (
             self.stt_secs, thought - started, time.time() - thought))
+        traza.TRACE.finish(reply, order=order, ok=result.get("ok") is not False, confirm=bool(result.get("confirm")),
+                           times={"transcripcion": self.stt_secs, "cerebro_y_accion": thought - started,
+                                  "voz": time.time() - thought})
         # The phone polls every second and then fetches the audio; without the PC voice it reads ~14 characters/s.
         speaking = voice.get("dur", len(reply) / 14.0) + 1.5
         with self.lock:
@@ -538,6 +554,7 @@ class Voice:
     def announce(self, text, confirm=None):
         """Jarvis speaks on his own (game summary, an on-screen task that ended): same path as a reply, so the phone
         plays it. confirm: token of what waits for a yes; the user can then answer without the wake word."""
+        traza.TRACE.add("say", text)
         voice = self.say(text)
         with self.lock:
             self.seq += 1

@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 
+from sereno import traza
 from sereno.asistente.flujo import ReplyStream
 from sereno.asistente.frases import asks_data, is_question, is_yes
 from sereno.asistente.herramientas import (CLAIMS_DONE, FILE_TOOLS, LOOKS_UP, QUIET_TOOLS, SPOKEN_TOOLS, build_schema,
@@ -25,13 +26,15 @@ PRESTART_TTL = 30  # a wake word with no order after it: the waiting Claude is k
 
 class Brain:
     def __init__(self, model, run_intent, park, confirm_pending, log, workdir, timeout=60, memory=None,
-                 local_model=None, use_local=lambda: True, llm=LLM_URL, prestart_always=True):
+                 local_model=None, use_local=lambda: True, llm=LLM_URL, prestart_always=True, examples=None):
         """run_intent(intent) -> reply text, or execute()'s {"reply", "confirm"?}; park(intent) -> confirmation token
         if the intent must wait for the user's yes, else None; confirm_pending() -> reply text; memory: memoria.Memory or None.
         local_model: LM Studio model tried before Claude whenever use_local() says the GPU is free.
         prestart_always: start Claude on the wake word even when the local model will answer first, since an order
-        that needs the internet ends up with Claude anyway; the process waits unused and is killed after 30 s."""
+        that needs the internet ends up with Claude anyway; the process waits unused and is killed after 30 s.
+        examples: ejemplos.Examples, the local model's few-shot examples picked for each order; None keeps fixed ones."""
         self.model, self.workdir, self.timeout, self.memory = model, workdir, timeout, memory
+        self.examples = examples
         self.local_model, self.use_local, self.llm = local_model, use_local, llm
         self.prestart_always = prestart_always
         self.load_lock = threading.Lock()  # wake words 2 s apart while the ~6 s load runs must not start a second one
@@ -250,7 +253,8 @@ class Brain:
         if self.local_model and self.use_local():
             try:
                 # A sentence about looking something up means Claude will answer: it is not said.
-                args = (build_system(ctx, local=True), build_schema_local(ctx), prompt)
+                shown = self.examples.block(self.order) if self.examples else None
+                args = (build_system(ctx, local=True, examples=shown), build_schema_local(ctx), prompt)
                 live = stream(lambda sentence: not (LOOKS_UP.search(sentence) or CLAIMS_DONE.search(sentence)))
                 data = self._call_local(*args, live) if live else self._call_local(*args)
                 out = data["structured_output"]
@@ -315,11 +319,14 @@ class Brain:
             except Exception as exc:
                 self.log("claude: %s" % exc)
                 return None
+            thought = time.time()
             out = data["structured_output"]
             fixed = fix_order(out.get("acciones") or [], text)
             if fixed and fixed != (out.get("acciones") or []):
                 out["respuesta"] = ""  # it spoke about the shutdown it was going to ask for; the cancel speaks for itself
             out["acciones"] = fixed
+            traza.TRACE.add("decision", "%s %.1f s: %s" % (provider, thought - started, traza.tools_text(fixed) or "sin acciones"),
+                            who=provider, seconds=round(thought - started, 1))
             pending, spoken, done, failures = {}, [], [], []
             for args in out.get("acciones") or []:
                 name = args.get("herramienta")

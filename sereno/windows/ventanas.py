@@ -50,6 +50,8 @@ def web_url(spoken, known=None):
     raw = (spoken or "").strip()
     if re.match(r"^https?://[^\s/]+\.[^\s]+$", raw):
         return raw
+    if re.match(r"^[\w-]+(\.[\w-]+)*\.[a-z]{2,}/\S*$", raw, re.I):
+        return "https://" + raw
     q = re.sub(r"^(la web de|la pagina de|la página de|web de|pagina de|página de)\s+", "", norm(raw))
     q = re.sub(r"^(el|la|los|las|mi|mis)\s+", "", q) if q not in SITES else q
     if not q:

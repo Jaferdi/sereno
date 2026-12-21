@@ -16,6 +16,11 @@ class GameNameTest(unittest.TestCase):
                          "rocketleague")
         self.assertEqual(partida._game_name(r"C:\Program Files\Epic Games\Fortnite\FortniteClient.exe"), "Fortnite")
 
+    def test_known_game_outside_the_libraries(self):
+        # J:\rocketleague is outside every library folder: only fullscreen caught it, never borderless.
+        self.assertEqual(partida._game_name(r"J:\rocketleague\Binaries\Win64\RocketLeague.exe"), "Rocket League")
+        self.assertIsNone(partida._game_name(r"J:\rocketleague\Binaries\Win64\Launcher.exe"))
+
     def test_tools_and_launchers_are_not_games(self):
         for path in (r"J:\SteamLibrary\steamapps\common\wallpaper_engine\wallpaper32.exe",
                      r"C:\Program Files\Epic Games\Launcher\Portal\Binaries\EpicGamesLauncher.exe",

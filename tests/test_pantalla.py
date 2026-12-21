@@ -183,6 +183,17 @@ class RunTest(unittest.TestCase):
         again = pantalla.run("reserva", decide, win, history=out["pending"]["history"], login_ok=True)
         self.assertEqual(again, {"say": "Hecho."})
 
+    def test_going_to_the_site_the_goal_names_does_not_ask(self):
+        # «Abre el navegador, entra en Kick…» started on the last tab's site and stopped to ask before kick.com.
+        def go(step, element, window):
+            window.elements[0] = el("campo", "Barra de direcciones y de búsqueda", value=window.next.pop(0))
+        win = FakeWindow([el("campo", "Barra de direcciones y de búsqueda", value="youtube.com/feed"),
+                          el("enlace", "Kick")], on_act=go)
+        win.next = ["https://kick.com/imantado"]
+        decide = planner(plan(("pulsar", "Kick", None)), plan(frase="Hecho."))
+        out = pantalla.run("Abre Kick y entra en el canal de imantado", decide, win)
+        self.assertEqual(out, {"say": "Hecho."})
+
     def test_leaving_the_site_asks_first_but_leaving_a_search_engine_does_not(self):
         def bar(url):
             return el("campo", "Barra de direcciones y de búsqueda", value=url)

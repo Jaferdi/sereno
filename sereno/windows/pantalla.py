@@ -192,6 +192,11 @@ def is_search(site):
     return site.startswith(SEARCH_SITES)
 
 
+def named(goal, site):
+    """The user asked for that site by name («entra en Kick» -> kick.com): going there is the task, not a detour."""
+    return re.search(r"\b%s\b" % re.escape(site.split(".")[0]), norm(goal)) is not None
+
+
 def paying(elements):
     return any(e["role"] in TYPABLE and CARD.search(norm(e["name"])) for e in elements)
 
@@ -207,89 +212,106 @@ def needs_front(step, element):
 
 
 def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS, stop=lambda: False, site=None,
-        login_ok=False):
+        login_ok=False, report=None):
     """decide(system, schema, prompt) -> {"falta", "pasos", "frase"}; backend: read() -> (title, elements),
     act(element, step), background (no stealing the window). approved: a step the user said yes to, run first.
     site: the domain the run keeps to; login_ok: the user already signed in. Returns {"say"}, or {"say", "pending"}
     to wait for a yes: pending holds the step (None to just carry on), the history, site and login_ok, which is
-    what run() needs to carry on after the yes."""
+    what run() needs to carry on after the yes. report(kind, text, **data) follows the run live: kinds plan, step,
+    refused, failed, unchanged, site and a final end, which always carries why."""
+    report = report or (lambda kind, text, **data: None)
     history = list(history or [])
     background = getattr(backend, "background", False)
     acted = False
 
-    def wait(say, step=None, **kw):
-        return {"say": say, "pending": dict({"step": step and _step(step), "history": history, "site": site,
-                                             "login_ok": login_ok}, **kw)}
+    def end(why, out, where=None):
+        report("end", out["say"], why=why, site=where or site)
+        return out
+
+    def wait(say, why, step=None, **kw):
+        return end(why, {"say": say, "pending": dict({"step": step and _step(step), "history": history, "site": site,
+                                                      "login_ok": login_ok}, **kw)}, kw.get("site"))
     if approved:
         _, elements = backend.read()
         element, refused = check(approved, label(elements))
         if refused:
-            return {"say": "«%s» ya no está en la pantalla." % approved.get("control")}
+            return end("gone", {"say": "«%s» ya no está en la pantalla." % approved.get("control")})
         try:
             backend.act(element, approved)
         except Exception as exc:
-            return {"say": "No he podido %s: %s." % (describe(approved, element), exc or "la ventana cambió")}
+            return end("failed", {"say": "No he podido %s: %s." % (describe(approved, element),
+                                                                   exc or "la ventana cambió")})
         history.append(dict(_step(approved), text=describe(approved, element)))
+        report("step", describe(approved, element) + " (confirmado)", site=site)
         acted = True
     turns, last, ran = 0, None, False
     while len(history) < max_steps and turns < max_steps:
         turns += 1
         if stop():
-            return {"say": "Parado."}
+            return end("stopped", {"say": "Parado."})
         title, elements = backend.read()
         if not elements:
             if acted:
                 # The window went away after a step of ours (an approved «Cerrar»): that is the step working.
-                return {"say": "Hecho; la ventana se ha cerrado."}
-            return {"say": "No veo ningún control en esa ventana; con ese programa no puedo."}
+                return end("closed", {"say": "Hecho; la ventana se ha cerrado."})
+            return end("no_controls", {"say": "No veo ningún control en esa ventana; con ese programa no puedo."})
         label(elements)
         now = site_of(elements)
         if now and not is_search(now):
-            if site and now != site:
-                return wait("La página me ha llevado a %s, fuera de %s. ¿Sigo?" % (now, site), site=now)
+            if site and now != site and not named(goal, now):
+                return wait("La página me ha llevado a %s, fuera de %s. ¿Sigo?" % (now, site), "other_site", site=now)
+            if now != site:
+                report("site", now)
             site = now
         if paying(elements):
-            return handoff(decide, title, elements)
+            return end("pay", handoff(decide, title, elements))
         if not login_ok and any(e.get("password") for e in elements):
-            return wait(LOGIN_SAY, login_ok=True)
+            return wait(LOGIN_SAY, "login", login_ok=True)
         seen = table(title, elements)
         if ran and seen == last:
             history[-1] = dict(history[-1], text=history[-1]["text"] + " (la ventana no cambió)")
+            report("unchanged", history[-1]["text"])
         last, ran = seen, False
         # Stuck only when the same step left the window unchanged: three presses of «5» in the calculator, three
         # tabs or three scrolls are legitimate and used to abort the run.
         if len(history) >= 3 and len({(h["accion"], h["control"], h["texto"]) for h in history[-3:]}) == 1 and \
                 history[-1]["text"].endswith("(la ventana no cambió)"):
-            return {"say": "Me he quedado atascado repitiendo %s." % _step_text(history[-1])}
+            return end("stuck", {"say": "Me he quedado atascado repitiendo %s." % _step_text(history[-1])})
         plan = decide(SYSTEM, schema(elements), prompt(goal, history, title, elements))
+        report("plan", plan.get("falta") or "", steps=len(plan.get("pasos") or []))
         if not plan.get("pasos"):
-            return {"say": grounded(plan.get("frase") or "Hecho.", seen)}
+            return end("done", {"say": grounded(plan.get("frase") or "Hecho.", seen)})
         for step in plan["pasos"]:
             element, refused = check(step, elements)
             text = describe(step, element)
             if refused:
                 history.append(dict(_step(step), text="%s: rechazado, %s" % (text, refused)))
+                report("refused", "%s: %s" % (text, refused))
                 break
             if stop():
-                return {"say": "Parado."}
+                return end("stopped", {"say": "Parado."})
             if step["accion"] == "pulsar" and PAY.search(norm(element["name"])):
-                return handoff(decide, title, elements)
-            question = risk(step, element, elements) or (FRONT_SAY if background and needs_front(step, element) else None)
+                return end("pay", handoff(decide, title, elements))
+            danger = risk(step, element, elements)
+            question = danger or (FRONT_SAY if background and needs_front(step, element) else None)
             if question:
-                return wait(question, step)
+                return wait(question, "risk" if danger else "front", step)
             try:
                 backend.act(element, step)
             except Stale:
                 history.append(dict(_step(step), text="%s: la ventana cambió antes de tocarlo" % text))
+                report("failed", history[-1]["text"])
                 break
             except Exception as exc:  # RuntimeError, and COM errors from a control that went away mid-step
                 history.append(dict(_step(step), text="%s: %s" % (text, exc or "no ha funcionado")))
+                report("failed", history[-1]["text"])
                 break
             history.append(dict(_step(step), text=text))
+            report("step", text, site=site)
             ran = acted = True
             if len(history) >= max_steps:
                 break
-    return {"say": "No he podido terminarlo."}
+    return end("max_steps", {"say": "No he podido terminarlo."})
 
 
 def _step_text(entry):

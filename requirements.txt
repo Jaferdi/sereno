@@ -4,6 +4,6 @@ faster-whisper==1.2.1
 kokoro-onnx==0.6.1
 numpy==2.5.5
 onnxruntime==1.32.0
-vosk==0.3.45
+openwakeword==0.6.0
 onnx-asr[hub]==0.13.0
 tzdata==2026.4

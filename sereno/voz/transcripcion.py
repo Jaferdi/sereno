@@ -7,8 +7,8 @@ from sereno.voz import microfono
 
 
 class Whisper:
-    """Accurate transcription of the few seconds after the wake word. Vosk's small model is cheap enough to listen
-    all day but gets too many command words wrong; Whisper is too heavy to listen all day but only runs on demand."""
+    """Fallback transcription of the few seconds after the wake word, while Parakeet cannot load or is still
+    downloading. Too heavy to listen all day, so it only runs on demand."""
 
     def __init__(self, root, size="small"):
         self.model = None
@@ -39,7 +39,7 @@ def int8_is_safe():
     Without them (AVX2 only: Ryzen up to the 5000 series, Intel up to the 10th generation) onnxruntime multiplies
     8-bit values with an instruction that saturates, and the int8 Parakeet writes nonsense: on a Ryzen 5 5600X, a
     clean "Jarvis, ¿qué hora es?" came out as "How to be able to do that?" and real orders as nothing at all, so
-    every order fell back to Vosk's small model. The full-precision model on the same PC got it right."""
+    no order got through. The full-precision model on the same PC got it right."""
     try:
         from numpy._core._multiarray_umath import __cpu_features__ as features
     except Exception:
@@ -96,7 +96,7 @@ HALLUCINATION = re.compile(r"amara\.org|subt[ií]tulos (realizados|por)|gracias 
 
 def is_speech(segment):
     """Whisper's own thresholds for "this was noise": no speech and low confidence, or a looping repetition.
-    Dropping a segment is safe: with nothing left, the order falls back to what Vosk heard."""
+    Dropping a segment is safe: with nothing left the order is empty and the listener treats it as silence."""
     if segment.no_speech_prob > 0.6 and segment.avg_logprob < -1.0:
         return False
     return segment.compression_ratio <= 2.4 and not HALLUCINATION.search(segment.text)
@@ -121,8 +121,8 @@ class Vad:
 
 
 class Early:
-    """Idea from Freefall (audio/early.py): Whisper starts in the pause at the end of the order. Vosk only closes it
-    after ~1 s of silence and Whisper then took ~1.5 s more; now most of that is done by the time Vosk closes it.
+    """Idea from Freefall (audio/early.py): Whisper starts in the pause at the end of the order. The listener closes it
+    after ~0.7 s of silence (escucha.ORDER_PAUSE_CHUNKS) and the early transcription is already done by then.
     Talking again after the pause, even softly, drops the early text and the whole order is transcribed as before."""
     PAUSE_CHUNKS = 3
 

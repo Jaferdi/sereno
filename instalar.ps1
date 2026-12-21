@@ -51,12 +51,7 @@ if (-not ($modelos | Where-Object { $_ -like "*embed*" })) {
 
 Paso "Modelos de voz"
 New-Item -ItemType Directory -Force models, models\kokoro, models\whisper | Out-Null
-if (-not (Test-Path models\vosk-model-small-es-0.42)) {
-    Descargar "https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip" "models\vosk.zip"
-    Expand-Archive models\vosk.zip -DestinationPath models -Force
-    Remove-Item models\vosk.zip
-}
-Ok "palabra de activación (Vosk)"
+Ok "palabra de activación (openWakeWord descarga su modelo la primera vez)"
 $kokoro = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
 Descargar "$kokoro/kokoro-v1.0.int8.onnx" "models\kokoro\kokoro-v1.0.int8.onnx"
 Descargar "$kokoro/voices-v1.0.bin" "models\kokoro\voices-v1.0.bin"

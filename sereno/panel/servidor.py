@@ -11,7 +11,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from sereno import app, config, rutas
+from sereno import app, config, rutas, traza
 from sereno.acciones import botones
 from sereno.asistente import ordenes
 from sereno.servicios import juegos, uso
@@ -139,6 +139,11 @@ class Handler(BaseHTTPRequestHandler):
                     if a["type"] not in ("audio",):
                         a["value"] = None
             return self._send(200, public)
+        if path == "/api/traza":
+            if not self._authed():
+                return self._send(401, {"error": "login"})
+            since = params.get("since", "")
+            return self._send(200, traza.TRACE.snapshot(int(since) if since.isdigit() else 0))
         if path == "/api/tts":
             if not self._authed():
                 return self._send(401, {"error": "login"})

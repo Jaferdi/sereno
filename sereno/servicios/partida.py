@@ -12,6 +12,8 @@ from ctypes import wintypes
 GAME_DIRS = (r"\steamapps\common", r"\epic games", r"\riot games", r"\xboxgames", r"\ea games")
 NOT_GAMES = (r"\launcher", r"\epic online services", r"\riot client","crashhandler", "crashreport", "easyanticheat", r"\redist",
              r"\wallpaper_engine", r"\steamworks shared", r"\steamvr")
+# Games installed outside any library folder, by executable name (Rocket League lives in J:\rocketleague).
+GAME_EXES = {"rocketleague.exe": "Rocket League"}
 GRACE = 2  # polls without the game before the session counts as over: a relaunch or loading screen is not an end
 MIN_SUMMARY = 10 * 60
 kernel32 = ctypes.windll.kernel32
@@ -19,6 +21,9 @@ kernel32 = ctypes.windll.kernel32
 
 def _game_name(path):
     low = path.lower()
+    exe = GAME_EXES.get(low.rsplit("\\", 1)[-1])
+    if exe:
+        return exe
     for d in GAME_DIRS:
         i = low.find(d + "\\")
         if i >= 0 and not any(x in low for x in NOT_GAMES):

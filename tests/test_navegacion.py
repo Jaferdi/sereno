@@ -142,6 +142,12 @@ class NavWindowTest(unittest.TestCase):
         self.assertEqual(self.asked, ["baja", "sube un poco", "sube un poco"])
         self.assertEqual(len(self.opened), 3)
 
+    def test_noise_in_another_alphabet_after_a_reply_is_not_an_order(self):
+        # Right after «Sigo con ello…» a noise came out as «tři», went to Claude and he asked what it meant.
+        self.voice._command(["tři"])
+        self.voice._command(["sí"])
+        self.assertEqual(self.asked, ["sí"])
+
     def test_wake_word_in_the_window_is_a_normal_order(self):
         self.voice._command(["baja"])
         self.voice.listener.woke = True

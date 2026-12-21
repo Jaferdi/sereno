@@ -29,7 +29,7 @@ llama diciendo «Jarvis».
 ## Cómo funciona
 
 ```
-micrófono ─▶ Vosk (palabra de activación) ─▶ Parakeet (transcripción)
+micrófono ─▶ openWakeWord (palabra de activación) ─▶ Parakeet (transcripción)
                                                    │
                                                    ▼
                reglas ◀──── cerebro ────▶ Nemotron Bolt en LM Studio (local)
@@ -89,7 +89,7 @@ Descarga el repo y haz doble clic en **`instalar.bat`**. El instalador:
 
 1. instala Python 3.12 si no lo tienes (con `winget`) y las dependencias;
 2. comprueba que LM Studio tiene el modelo `nemotron-3.5-bolt-e4b-artemis` y su servidor en el puerto 1235;
-3. descarga los modelos de voz: Vosk para la palabra de activación y Kokoro para la voz;
+3. descarga los modelos de voz: Kokoro para la voz (openWakeWord descarga el de la palabra de activación la primera vez);
 4. crea `panel-config.json` con un PIN aleatorio y te pregunta tu ciudad.
 
 Puedes repetirlo las veces que quieras: lo que ya está instalado se lo salta. Para usar otro modelo, lánzalo desde una consola
@@ -116,7 +116,7 @@ Si prefieres hacerlo paso a paso:
 
    | Carpeta | Qué es | De dónde |
    | --- | --- | --- |
-   | `models/vosk-model-small-es-0.42/` | Detecta la palabra de activación | [alphacephei.com/vosk/models](https://alphacephei.com/vosk/models), descomprimido |
+   | `models/wake/oye_jarvis.onnx` | Palabra de activación propia (opcional; sin él se usa `hey_jarvis`) | Entrenado a mano |
    | `models/kokoro/` | La voz: `kokoro-v1.0.int8.onnx` (o `kokoro-v1.0.onnx`, que ocupa ~400 MB más de RAM) y `voices-v1.0.bin` | [kokoro-onnx, releases](https://github.com/thewh1teagle/kokoro-onnx/releases) |
    | `models/parakeet/` o `models/parakeet-fp32/` | Transcripción (Parakeet TDT 0.6B v3). La versión comprimida (~670 MB) solo en procesadores con VNNI (Ryzen 7000 o posterior, Intel de 11.ª generación o posterior); en el resto, la de precisión completa (~2,5 GB), porque la comprimida transcribe mal en ellos | Se descarga sola la primera vez, la que toque |
    | `models/whisper/` | Transcripción de respaldo (faster-whisper small), solo si Parakeet no carga | Se descarga sola si hace falta |
@@ -197,7 +197,7 @@ Mientras juegas, Sereno libera la GPU, guarda los avisos para el final de la par
 
 Cada orden sigue este camino:
 
-1. **Escuchar.** Vosk escucha todo el rato sin conexión, pero solo reconoce la palabra de activación. Al oírla, suena un
+1. **Escuchar.** openWakeWord escucha todo el rato sin conexión, pero solo reconoce la palabra de activación. Al oírla, suena un
    aviso y empieza a grabar.
 2. **Transcribir.** Parakeet pasa a texto lo que dices y comprueba que de verdad dijiste «Jarvis». Así evita que se
    despierte con la tele. Los nombres de tus programas y juegos se corrigen con lo que Sereno aprendió solo, diciéndolos
@@ -237,7 +237,7 @@ sereno/
 │   └── buzon.py        El correo tal como lo usa el asistente
 ├── voz/
 │   ├── microfono.py    El micrófono por winmm
-│   ├── escucha.py      Palabra de activación con Vosk y grabación de la orden
+│   ├── escucha.py      Palabra de activación con openWakeWord y grabación de la orden
 │   ├── transcripcion.py Parakeet/Whisper, detector de voz y transcripción adelantada
 │   ├── habla.py        La voz con Kokoro, frase a frase
 │   └── puente.py       Une micrófono, cerebro y voces (la del PC y la del móvil)

@@ -9,16 +9,18 @@ silence = b"\0" * (16000 * 2 * 3)
 pcm = silence + pcm + silence * 4
 class FakeMic:
     pos = 0
-    def __init__(self): pass
+    def __init__(self, index=None): pass
     def read(self, timeout=2):
         if self.pos >= len(pcm): time.sleep(0.2); raise OSError("fin")
         d = pcm[self.pos:self.pos + microfono.CHUNK]; self.pos += microfono.CHUNK; return d
     def close(self): pass
 microfono.Microphone = FakeMic
-escucha.time_ = time
+microfono.pick_microphone = lambda name=None: (0, "prueba")
+WAKE = os.path.join(ROOT, "models", "wake", "oye_jarvis.onnx")
 out = []
 done = threading.Event()
-l = escucha.Listener(ROOT + r"\models\vosk-model-small-es-0.42",
-    lambda: out.append("WAKE"), lambda t: (out.append(t), done.set()), lambda: (out.append("IDLE"), done.set()))
+l = escucha.Listener(
+    lambda f: out.append("WAKE"), lambda t: (out.append(t), done.set()), lambda f: (out.append("IDLE"), done.set()),
+    detector=lambda: escucha.WakeDetector(WAKE if os.path.exists(WAKE) else "hey_jarvis", threshold=0.7))
 done.wait(25)
 print(out, l.status)

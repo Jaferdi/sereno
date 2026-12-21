@@ -86,6 +86,10 @@ class WebTest(unittest.TestCase):
     def test_known_sites_and_addresses(self):
         self.assertEqual(ventanas.web_url("Netflix"), "https://www.netflix.com")
         self.assertEqual(ventanas.web_url("mi correo"), "https://mail.google.com")
+        # «entra en el canal de imantado en Kick» opens the page itself; the path used to be glued to the domain.
+        self.assertEqual(ventanas.web_url("kick.com/imantado"), "https://kick.com/imantado")
+        self.assertEqual(ventanas.web_url("youtube.com/results?search_query=imantado"),
+                         "https://youtube.com/results?search_query=imantado")
         self.assertEqual(ventanas.web_url("marca.com"), "https://marca.com")
         self.assertEqual(ventanas.web_url("marca punto com"), "https://marca.com")
         self.assertEqual(ventanas.web_url("https://mail.google.com"), "https://mail.google.com")
