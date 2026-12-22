@@ -177,7 +177,7 @@ class LocalSchemaTest(unittest.TestCase):
         reply = {"choices": [{"message": {"content": json.dumps(
             {"acciones": [{"herramienta": "volumen_general", "cambio": -10}], "respuesta": "Bajo."})}}]}
         brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".", local_model="q")
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())):
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())), mock.patch.object(brain, "_pin"):
             action = brain._call_local("s", schema, "p")["structured_output"]["acciones"][0]
         self.assertEqual((action["cambio"], action["nivel"], action["silenciar"]), (-10, None, None))
         self.assertEqual(herramientas.to_intent(action["herramienta"], action, {}), {"do": "volume", "delta": -10})

@@ -28,7 +28,8 @@ class PrestartTest(unittest.TestCase):
     def test_the_wake_word_also_prepares_claude_when_the_local_model_goes_first(self):
         b = self.brain()
         with mock.patch.object(b, "_prestart") as prestart, mock.patch.object(cerebro, "loaded_models",
-                                                                               return_value={"local": ["1"]}):
+                                                                               return_value={"local": ["1"]}), \
+                mock.patch.object(cerebro, "_post", return_value={}):
             self.assertTrue(b.warm(lambda: {}))
             for _ in range(50):
                 if prestart.called:
@@ -39,7 +40,8 @@ class PrestartTest(unittest.TestCase):
     def test_it_can_be_turned_off(self):
         b = self.brain(prestart_always=False)
         with mock.patch.object(b, "_prestart") as prestart, mock.patch.object(cerebro, "loaded_models",
-                                                                               return_value={"local": ["1"]}):
+                                                                               return_value={"local": ["1"]}), \
+                mock.patch.object(cerebro, "_post", return_value={}):
             b.warm(lambda: {})
             time.sleep(0.05)
         prestart.assert_not_called()

@@ -39,6 +39,7 @@ class Brain:
         self.local_model, self.use_local, self.llm = local_model, use_local, llm
         self.prestart_always = prestart_always
         self.load_lock = threading.Lock()  # wake words 2 s apart while the ~6 s load runs must not start a second one
+        self.pinned = None  # instance id of the copy of local_model this process loaded
         self.run_intent, self.park, self.confirm_pending, self.log = run_intent, park, confirm_pending, log
         self.lock = threading.Lock()
         self.history, self.last, self.order, self.forgot = [], 0.0, "", False
@@ -193,7 +194,12 @@ class Brain:
         return "%s; hoy %d" % (line, total)
 
     def _call_local(self, system, schema, prompt, stream=None):
-        # Short timeout: a cold load takes ~6 s; anything slower means the GPU is busy and Claude is the better bet.
+        try:
+            with self.load_lock:
+                self._pin()
+        except Exception as exc:
+            self.log("local: no he podido cargar (%s)" % exc)
+        # Short timeout: the model is loaded, so anything slower means a busy GPU and Claude is the better bet.
         data, usage = llm_json(self.llm, self.local_model,
                                [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                                schema, 0, 400, 20, on_text=stream.feed if stream else None)
@@ -207,10 +213,24 @@ class Brain:
     def free_gpu(self):
         """Unloads every LM Studio model now; returns their names. Used when a game starts so it gets all the VRAM."""
         loaded = loaded_models(self.llm)
+        self.pinned = None
         for ids in loaded.values():
             for instance in ids:
                 _post(models_api(self.llm) + "/unload", {"instance_id": instance}, 10)
         return list(loaded)
+
+    def _pin(self):
+        """Leaves local_model loaded on purpose; call it holding load_lock.
+        LM Studio's Auto-Evict throws a just-in-time copy out to load the embedding model, and back, on every order
+        (~10 s each). Its API does not say how a copy was loaded, so one this process did not load is replaced."""
+        ids = loaded_models(self.llm).get(self.local_model, [])
+        if self.pinned in ids:
+            return
+        # Loading again would add a second copy: LM Studio keeps one instance per load call.
+        for instance in ids:
+            _post(models_api(self.llm) + "/unload", {"instance_id": instance}, 10)
+        body = {"model": self.local_model, "context_length": 8192}
+        self.pinned = _post(models_api(self.llm) + "/load", body, 60).get("instance_id")
 
     def warm(self, context=None):
         """Starts loading the local model in the background, so the order that follows skips the ~7 s cold load.
@@ -229,9 +249,7 @@ class Brain:
 
         def load():
             try:
-                # Loading again would add a second copy: LM Studio keeps one instance per load call.
-                if self.local_model not in loaded_models(self.llm):
-                    _post(models_api(self.llm) + "/load", {"model": self.local_model, "context_length": 8192}, 60)
+                self._pin()
             except Exception as exc:
                 self.log("local: no he podido precargar (%s)" % exc)
             finally:
