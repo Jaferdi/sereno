@@ -276,7 +276,7 @@ def clean(raw):
 # Whole sentences only: a keyword search would turn "se me bloquea el juego" into locking the PC.
 QUICK = re.compile(r"^(?:"
                    r"(?:sube|baja)(?: un poco| un poquito)?(?: mas)? el volumen(?: un poco| un poquito)?(?: mas)?|"
-                   r"(?:pon el )?volumen al? \d{1,3}(?: por ciento)?|"
+                   r"(?:pon el )?volumen al? \d{1,3}(?: por (?:ciento|100))?|"
                    r"(?:pausa|para|quita) la musica|pausa|(?:pon|reanuda) la musica|"
                    r"(?:siguiente|pasa la|salta la)(?: cancion)?|(?:la )?cancion anterior|"
                    r"(?:adelanta|pasa|salta|cambia)(?: el| este| de)? tema(?: de ahora)?|siguiente tema|"
@@ -342,6 +342,72 @@ def nav(text):
     return {"do": "nav", "key": key, "count": min(count, NAV_MAX_REPEAT)}
 
 
+# The small model reads these wrong: "baja discord" pressed its mute shortcut, "baja el rocket" launched the game,
+# "baja chrome" minimised it. Whole sentences again, and only when the target is something that is there.
+APP_ORDER = re.compile(
+    r"^(?:(?:(?:sube|subele|baja|bajale)(?: un poco| un poquito)?(?: mas)?|silencia|mutea|calla|pon|"
+    r"(?:quita el (?:sonido|silencio)|activa el sonido)(?= (?:a|al|de|del) ))(?: solo)?"
+    r"(?: (?:el )?(?:volumen|sonido|audio))?(?: (?:a|al|de|del))?(?: (?:el|la))? )?"
+    r"(?P<target>.+?)(?: un poco| un poquito| un \d{1,3}(?: por (?:ciento|100))?| al \d{1,3}(?: por (?:ciento|100))?)?$")
+DEVICE_ORDER = re.compile(
+    r"^(?P<verb>(?:pasa|cambia|pon|ponlo|manda|devuelve)(?: (?:el )?(?:sonido|audio)| la salida)?(?: a| al| en| por)?|"
+    r"(?:quiero )?(?:oirlo|escucharlo) (?:en|por)|que (?:suene|se oiga) (?:en|por)|usa|salida(?: a| por)?|"
+    r"sonido (?:en|por))(?: (?:el|la|los|las))? (?P<target>.+)$")
+DEVICE_WORDS = {"headset": ("cascos", "auriculares", "headset"), "monitor": ("tele", "television", "tv", "monitor"),
+                "speaker": ("altavoces", "altavoz", "bafles"), "pad": ("mando", "dualsense")}
+BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "vivaldi.exe", "opera.exe", "brave.exe"}
+
+
+def match_app(target, ctx):
+    """The one audio session that `target` names: whole name, "el juego", "el navegador" or a word of the name."""
+    apps = ctx.get("apps", [])
+    games = {norm(g["name"]) for g in ctx.get("games", [])}
+    for wanted in (lambda a: norm(a["name"]) == target,
+                   lambda a: target == "juego" and norm(a["name"]) in games,
+                   lambda a: target == "navegador" and a["app"].lower() in BROWSERS,
+                   lambda a: len(target) >= 4 and target in norm(a["name"]).split()):
+        found = [a for a in apps if wanted(a)]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+def app_order(app, text):
+    """What `text` asks of this app's volume, else None."""
+    def intent(say, **change):
+        return dict({"do": "app", "app": app["app"], "say": say % app["name"]}, **change)
+
+    if re.search(r"\b(silencia|mutea|calla|quita el sonido)\b", text):
+        return intent("%s silenciado.", mute=True)
+    if re.search(r"\b(quita el silencio|desmutea|desilencia|activa)\b", text):
+        return intent("%s con sonido.", mute=False)
+    down = re.search(r"\b(baja|bajale|mas bajo|mas flojo)\b", text)
+    pct = percent_in(text)
+    if pct is not None and not relative(text):
+        return intent("%%s al %d%%%%." % pct, level=pct)
+    if pct is None and not down and not re.search(r"\b(sube|subele|mas alto|mas fuerte)\b", text):
+        return None
+    step = pct if pct is not None else 15
+    return intent("Bajo %s." if down else "Subo %s.", delta=-step if down else step)
+
+
+def audio_order(text, ctx):
+    """Per-app volume or output device for a sentence that says nothing else, else None."""
+    m = DEVICE_ORDER.match(text)
+    if m:
+        target, devices = m["target"], ctx.get("devices", [])
+        kind = next((k for k, words in DEVICE_WORDS.items() if target in words), None)
+        named = any(target in norm(d["label"]).split() for d in devices)
+        # "pon la tele" may mean watching it: a bare "pon" only switches to something you listen on.
+        if (kind or named) and not (m["verb"] == "pon" and kind == "monitor"):
+            dev = match_device(target, devices)
+            if dev:
+                return {"do": "device", "id": dev["id"], "say": "Sonido por %s." % dev["label"]}
+    m = APP_ORDER.match(text)
+    app = match_app(m["target"], ctx) if m else None
+    return app_order(app, text) if app else None
+
+
 def quick(raw, ctx):
     """The intent for an order clear enough to run without asking the model, else None."""
     text = clean(raw)
@@ -350,6 +416,9 @@ def quick(raw, ctx):
     moves = nav(text)
     if moves and (ctx.get("reading", True) or not VOLUME_LIKE.match(text)):
         return moves
+    audio = audio_order(text, ctx)
+    if audio:
+        return audio
     if not QUICK.match(text):
         return None
     intent = interpret(raw, ctx)
@@ -510,23 +579,10 @@ def interpret(raw, ctx):
     # Per-app volume: "discord al 20", "baja spotify", "silencia discord".
     for app in ctx.get("apps", []):
         aname = norm(app["name"])
-        if not aname or not re.search(r"\b%s\b" % re.escape(aname), text):
-            continue
-        if re.search(r"\b(silencia|mutea|calla)\b", text):
-            return {"do": "app", "app": app["app"], "mute": True, "say": "%s silenciado." % app["name"]}
-        if re.search(r"\b(quita el silencio|desmutea|desilencia|activa)\b", text):
-            return {"do": "app", "app": app["app"], "mute": False, "say": "%s con sonido." % app["name"]}
-        pct = percent_in(text)
-        if pct is not None and not relative(text):
-            return {"do": "app", "app": app["app"], "level": pct, "say": "%s al %d%%." % (app["name"], pct)}
-        if pct is not None:
-            delta = -pct if re.search(r"\b(baja|mas bajo|mas flojo)\b", text) else pct
-            return {"do": "app", "app": app["app"], "delta": delta,
-                    "say": "%s %s." % ("Bajo" if delta < 0 else "Subo", app["name"])}
-        if re.search(r"\b(sube|mas alto|mas fuerte)\b", text):
-            return {"do": "app", "app": app["app"], "delta": 15, "say": "Subo %s." % app["name"]}
-        if re.search(r"\b(baja|mas bajo|mas flojo)\b", text):
-            return {"do": "app", "app": app["app"], "delta": -15, "say": "Bajo %s." % app["name"]}
+        if aname and re.search(r"\b%s\b" % re.escape(aname), text):
+            intent = app_order(app, text)
+            if intent:
+                return intent
 
     if re.search(r"\b(volumen|sube|baja|mas alto|mas bajo|mas fuerte|mas flojo)\b", text) and \
             not re.search(r"\b(abre|busca)\b", text):

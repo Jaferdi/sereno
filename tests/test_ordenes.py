@@ -162,6 +162,7 @@ class QuickTest(unittest.TestCase):
             "activa el micrófono": ("mic", "on", False),
             "¿Qué hora es?": ("time", None, None),
             "qué día es hoy": ("date", None, None),
+            "baja un poco el Spotify": ("app", "delta", -15),
             "cancela el apagado": ("action", "id", "cancelshutdown"),
             "oye, bloquea el pc por favor": ("action", "id", "lock"),
         }
@@ -174,7 +175,7 @@ class QuickTest(unittest.TestCase):
                     self.assertEqual(intent[key], value)
 
     def test_anything_else_is_left_to_the_model(self):
-        for text in ["sube el bolumen un poquito", "baja el volumen y pausa la música", "baja un poco el Spotify",
+        for text in ["sube el bolumen un poquito", "baja el volumen y pausa la música",
                      "no apagues el ordenador todavía", "más", "se me bloquea el juego", "para",
                      "recuérdame en 10 minutos sacar la pizza", "silencia el micro de Discord", "pon el último vídeo de Ibai",
                      "apaga el pc", "qué hora es en Tokio"]:
