@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import zoneinfo
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -70,8 +71,13 @@ class IcsTest(unittest.TestCase):
     def test_widget_cases(self):
         got = ["%s %s" % ("todo el día" if e["all_day"] else e["start"].strftime("%H:%M"), e["title"])
                for e in agenda.day_events(WIDGET_CASES, DAY)]
-        self.assertEqual(got, ["todo el día Todo el dia", "10:00 UTC Reuni, equipo; folded", "12:00 TZID Comida",
-                               "15:00 Semanal", "18:00 Override movido"])
+        # TZID events come out in this PC's time, which is UTC on the CI runner.
+        def madrid(hour):
+            at = datetime.datetime.combine(DAY, datetime.time(hour), zoneinfo.ZoneInfo("Europe/Madrid"))
+            return at.astimezone().strftime("%H:%M")
+
+        self.assertEqual(got, ["todo el día Todo el dia", "10:00 UTC Reuni, equipo; folded",
+                               madrid(12) + " TZID Comida", madrid(15) + " Semanal", madrid(18) + " Override movido"])
 
     def test_cancelled_and_other_days_are_left_out(self):
         text = ics(["UID:x", "DTSTART:20261214T090000", "STATUS:CANCELLED", "SUMMARY:No"],
