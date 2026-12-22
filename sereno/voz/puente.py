@@ -78,11 +78,14 @@ def chime_file(kind):
         out += env * (np.sin(2 * np.pi * freq * local) + 0.15 * np.sin(4 * np.pi * freq * local))
     out *= 0.22 / max(1e-9, np.abs(out).max())
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with wave.open(path, "wb") as w:
+    # Written aside and renamed: a second thread must never find, or play, half a file.
+    tmp = "%s.%d.tmp" % (path, threading.get_ident())
+    with wave.open(tmp, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes((out * 32767).astype("<i2").tobytes())
+    os.replace(tmp, path)
     return path
 
 
@@ -395,9 +398,10 @@ class Voice:
         with self.lock:
             self.pc_turn ^= 1
             path = os.path.join(rutas.DATA, "voz-pc-%d.wav" % self.pc_turn)
-        with open(path, "wb") as f:
-            f.write(wav)
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            # Still under the lock: a third reply would otherwise rewrite this file before it starts playing.
+            with open(path, "wb") as f:
+                f.write(wav)
+            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
 
     def _beep(self, kind):
         # winsound.Beep is a harsh square wave; a soft pre-rendered chime played async costs nothing.

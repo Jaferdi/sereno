@@ -9,9 +9,13 @@ QUESTION = re.compile(r"^\W*(qu[eé]|c[oó]mo|cu[aá]l(es)?|cu[aá]nto|qui[eé]n
 
 
 YES = re.compile(r"^\W*(s[ií]|vale|venga|dale|claro|ok|okay|adelante|hazlo|confirmo|de acuerdo|perfecto)\b", re.I)
-NO = re.compile(r"\b(no|nunca|espera|cancela|anula|d[eé]jalo|olv[ií]dalo|quieto|basta|c[aá]llate|calla)\b|^\W*para\b", re.I)
 
 
+# A typed or spoken order that is nothing but the answer to "¿apago?"; anything longer is a new order.
+_YES_WORD = r"(s[ií]|vale|venga|dale|claro|ok|okay|adelante|hazlo|confirmo|de acuerdo|perfecto)\b"
+ONLY_YES = re.compile(r"^\W*%s(\W*(%s|por favor|jarvis|ap[aá]galo|que s[ií]\b))*\W*$" % (_YES_WORD, _YES_WORD), re.I)
+_NO_WORD = r"(no|cancela(lo)?|anula(lo)?|d[eé]jalo|olv[ií]dalo|mejor no)\b"
+ONLY_NO = re.compile(r"^\W*%s(\W*(%s|gracias|jarvis))*\W*$" % (_NO_WORD, _NO_WORD), re.I)
 # After a yes, only a no aimed at the action takes it back: "sí, no te preocupes" is still a yes.
 # "vale, cancela", "claro que no", "ok, déjalo" and "sí... no, no" start like a yes but take it back: they used to run a
 # pending shutdown. A bare "no" after the yes stays a yes ("sí, no te preocupes").
@@ -25,9 +29,7 @@ GOODNIGHT = re.compile(r"buenas noches|dormir|acuest|acostar|a la cama|hasta man
 
 def is_yes(text):
     """True for a spoken yes ("sí", "vale, hazlo"); "vale, no lo hagas", "déjalo" or "para" are a no."""
-    if YES.match(text):
-        return not TAKE_BACK.search(text)
-    return not NO.search(text)
+    return bool(YES.match(text)) and not TAKE_BACK.search(text)
 
 
 # "¿Puedes recordar que soy alérgico a las nueces?" is a request phrased as a question; "¿recuerdas que...?" is not.

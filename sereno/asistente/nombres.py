@@ -10,6 +10,8 @@ import threading
 import time
 import unicodedata
 
+from sereno import rutas
+
 
 # Two Spanish and two English voices: names are said both ways.
 VOICES = (("em_alex", "es"), ("ef_dora", "es"), ("am_michael", "en-us"), ("bf_emma", "en-gb"))
@@ -88,8 +90,7 @@ class Names:
             self.data[name] = sorted(set(norm(h) for h in heard if norm(h)))
             self.dirty = True
             try:
-                with open(self.path, "w", encoding="utf-8") as f:
-                    json.dump(self.data, f, ensure_ascii=False, indent=0)
+                rutas.write_json(self.path, self.data, indent=0)
             except OSError:
                 pass
 
@@ -98,6 +99,7 @@ class Names:
         if self.dirty:
             with self.lock:
                 self._index()
+        text = text or ""
         words = text.split()
         keys = [key(w) for w in words]
         found = []

@@ -37,9 +37,11 @@ class Reminders:
             return []
         try:
             with open(self.path, encoding="utf-8") as f:
-                return [r for r in json.load(f) if isinstance(r, dict) and "due" in r and "text" in r]
+                data = json.load(f)
         except (OSError, ValueError):
             return []
+        return [r for r in data if isinstance(r, dict) and isinstance(r.get("due"), (int, float))
+                and isinstance(r.get("text"), str)] if isinstance(data, list) else []
 
     def _save(self):
         if not self.path:

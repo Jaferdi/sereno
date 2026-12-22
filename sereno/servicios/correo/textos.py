@@ -110,12 +110,16 @@ def _ranked(msgs, analyses):
     out = []
     # Sorted on the datetime itself: datetime.min (no usable Date) has no .timestamp() on Windows, and that error
     # made the mail announcer fail every 15 s until a restart.
-    for m in sorted(sorted(msgs, key=empresas.when, reverse=True), key=lambda m: _rank(m, analyses)):
+    newest = sorted(msgs, key=empresas.when, reverse=True)
+    # An acknowledgement that arrives after a decision must not stand for the company in its place.
+    for m in sorted(newest, key=lambda m: _rank(m, analyses) == len(PRIORITY)):
         company = empresas.company_of(m, _analysis(m, analyses)) if _kind(m) in ("persona", "respuesta") else None
         if company and any(c and empresas.same_company(c, company) for _, c in out):
             continue
         out.append((m, company))
-    return [m for m, _ in out]
+    # Ranked after keeping the newest of each company: an old interview must not hide the rejection that followed it.
+    kept = sorted((m for m, _ in out), key=empresas.when, reverse=True)
+    return sorted(kept, key=lambda m: _rank(m, analyses))
 
 
 def _since(items, start):
@@ -156,8 +160,10 @@ def spoken_summary(items, analyses, now, hours=24):
             rest = len(important) - shown
             lines.append("Y una más importante." if rest == 1 else "Y %d más importantes." % rest)
         text = " ".join(lines + ([tail] if tail else []))
-        if len(text) <= 450 or shown <= 1:
-            return text[:450]
+        if len(text) <= 450:
+            return text
+        if shown <= 1:
+            return text[:450].rsplit(" ", 1)[0].rstrip(",;:.") + "."
         shown -= 1
 
 

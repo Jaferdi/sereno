@@ -15,6 +15,7 @@ import threading
 import time
 import unicodedata
 
+from sereno import rutas
 from sereno.asistente import cerebro, llm
 
 
@@ -154,8 +155,7 @@ class Lab:
             return default
 
     def save(self):
-        with open(os.path.join(self.folder, "frases.json"), "w", encoding="utf-8") as f:
-            json.dump(self.store, f, ensure_ascii=False, indent=0)
+        rutas.write_json(os.path.join(self.folder, "frases.json"), self.store, indent=0)
 
     def _record(self, intent):
         self.intents.append({k: v for k, v in intent.items() if k != "say"})
@@ -247,8 +247,8 @@ class Lab:
             phrase["fallos"] = phrase.get("fallos", 0) + (0 if row["ok"] else 1)
             self.save()
         row["tokens_claude_hoy"] = self.brain.spent[1] if self.brain.spent[0] == time.strftime("%Y-%m-%d") else 0
-        with open(os.path.join(self.folder, "gasto.json"), "w", encoding="utf-8") as f:
-            json.dump({"dia": time.strftime("%Y-%m-%d"), "tokens": row["tokens_claude_hoy"]}, f)
+        rutas.write_json(os.path.join(self.folder, "gasto.json"),
+                         {"dia": time.strftime("%Y-%m-%d"), "tokens": row["tokens_claude_hoy"]})
         with open(os.path.join(self.folder, "resultados.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
         self.done.append(row)
@@ -279,21 +279,27 @@ class Lab:
         day = day or time.strftime("%Y-%m-%d")
         rows = []
         try:
-            with open(os.path.join(self.folder, "resultados.jsonl"), encoding="utf-8") as f:
-                rows = [r for r in map(json.loads, f) if r["t"].startswith(day)]
-        except (OSError, ValueError):
+            with open(os.path.join(self.folder, "resultados.jsonl"), encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue  # a line cut short by a shutdown
+                    if isinstance(r, dict) and str(r.get("t", "")).startswith(day):
+                        rows.append(r)
+        except OSError:
             pass
         cases = {}
         for r in rows:
             if r.get("motivo") == "sin presupuesto":
                 continue
-            c = cases.setdefault(r["caso"], {"pruebas": 0, "bien": 0})
+            c = cases.setdefault(r.get("caso", "?"), {"pruebas": 0, "bien": 0})
             c["pruebas"] += 1
-            c["bien"] += bool(r["ok"])
+            c["bien"] += bool(r.get("ok"))
         total = sum(c["pruebas"] for c in cases.values())
         return {"dia": day, "intentos": len(rows), "pruebas": total, "bien": sum(c["bien"] for c in cases.values()), "casos": cases,
                 "tokens_claude": max([r.get("tokens_claude_hoy", 0) for r in rows] or [0]),
-                "fallos": [{k: r[k] for k in ("caso", "frase", "oido", "motivo")} for r in rows if not r["ok"]
+                "fallos": [{k: r.get(k) for k in ("caso", "frase", "oido", "motivo")} for r in rows if not r.get("ok")
                            and r.get("motivo") != "sin presupuesto"][-15:]}
 
     def write_summary(self):

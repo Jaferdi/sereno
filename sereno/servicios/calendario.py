@@ -11,7 +11,7 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 
-from sereno import secretos
+from sereno import rutas, secretos
 from sereno.asistente import reglas
 
 
@@ -200,8 +200,7 @@ class Calendar:
         except (OSError, ValueError, KeyError):
             pass
         url = self._discover()
-        with open(self.cache_path, "w", encoding="utf-8") as f:
-            json.dump({"url": url}, f)
+        rutas.write_json(self.cache_path, {"url": url})
         return url
 
     def create(self, title, day, at=None, minutes=60, now=None):

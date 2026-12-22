@@ -37,7 +37,10 @@ def place(city):
     key = city.lower()
     if key not in _places:
         found = (_get(GEO + urllib.parse.quote(city.strip())).get("results") or [None])[0]
-        _places[key] = found and (found["name"], found["latitude"], found["longitude"])
+        if len(_places) > 200:  # the key is whatever was heard, so it would grow for as long as the panel runs
+            _places.clear()
+        keys = ("name", "latitude", "longitude")
+        _places[key] = tuple(found[k] for k in keys) if found and all(k in found for k in keys) else None
     return _places[key]
 
 
@@ -47,15 +50,18 @@ def describe(name, data, day="hoy"):
     i = 1 if day == "manana" else 0
     tmax, tmin = round(d["temperature_2m_max"][i]), round(d["temperature_2m_min"][i])
     rain = d["precipitation_probability_max"][i]
-    if i == 0:
-        c = data["current"]
+    c = data.get("current") or {}
+    if i == 0 and all(k in c for k in ("temperature_2m", "apparent_temperature", "weather_code")):
         text = "En %s ahora hace %d grados, %s" % (name, round(c["temperature_2m"]), SKY.get(c["weather_code"], "variable"))
         if abs(c["apparent_temperature"] - c["temperature_2m"]) >= 3:
             text += ", con sensación de %d" % round(c["apparent_temperature"])
         text += ". Hoy máxima de %d y mínima de %d" % (tmax, tmin)
+    elif i == 0:
+        text = "En %s, hoy máxima de %d y mínima de %d" % (name, tmax, tmin)
     else:
-        text = "Mañana en %s, %s, máxima de %d y mínima de %d" % (name, SKY.get(d["weather_code"][1], "variable"),
-                                                               tmax, tmin)
+        codes = d.get("weather_code") or []
+        text = "Mañana en %s, %s, máxima de %d y mínima de %d" % (
+            name, SKY.get(codes[1] if len(codes) > 1 else None, "variable"), tmax, tmin)
     if rain is not None and rain >= 30:
         text += ", con un %d%% de probabilidad de lluvia" % rain
     return text + "."

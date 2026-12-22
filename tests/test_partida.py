@@ -59,8 +59,8 @@ class SessionTest(unittest.TestCase):
         for t in range(10, minutes * 60 + 1, 10):
             events.append(self.s.update(name, {"gpu": 95, "gpu_temp": temp}, now=start + t))
         end = start + minutes * 60
-        events.append(self.s.update(None, {}, now=end + 10))
-        events.append(self.s.update(None, {}, now=end + 20))
+        for poll in range(1, partida.GRACE + 1):
+            events.append(self.s.update(None, {}, now=end + 10 * poll))
         return [e for e in events if e]
 
     def test_long_session_is_summarised_once(self):

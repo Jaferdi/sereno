@@ -551,7 +551,8 @@ def interpret(raw, ctx):
     # QUICK lets "para/pausa/quita la música" and "reanuda/pon la música" skip the model: they must land here, not
     # fall through to APP_WORDS ("musica" -> open Spotify).
     if re.search(r"^(pausa|pausar|para|parar|stop|(?:para|pausa|quita) la musica)$", text) or \
-            re.search(r"\b(pausa|pausar)\b", text):
+            re.search(r"\b(?:pausa|pausar) (?:la |esta )?(?:musica|cancion|reproduccion)\b", text) or \
+            re.search(r"\b(?:pausa|pausar)(?: esto| un momento| por favor| spotify)?$", text):
         return {"do": "media", "play": False, "say": ""}
     if re.search(r"^(play|reproduce|reproducir|continua|sigue|dale|reanuda|(?:pon|reanuda) (la )?musica|pon algo)$", text):
         return {"do": "media", "play": True, "say": ""}

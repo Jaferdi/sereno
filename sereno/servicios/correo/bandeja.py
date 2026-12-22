@@ -17,6 +17,7 @@ class Mailbox:
         self.apps = candidaturas.Applications(os.path.join(data_dir, "candidaturas.json"))
         self.analyses = analisis.Analyses(os.path.join(data_dir, "correo-analisis.json"))
         self.items, self.at, self.error, self.known = [], 0.0, None, None
+        self.failed_at = 0.0
 
     def refresh(self, fetcher, llm=None, me=None):
         """fetcher(days) -> messages. Returns the important messages not seen before; nothing on the first cycle."""
@@ -25,7 +26,7 @@ class Mailbox:
             msgs = clasificacion.annotate(fetcher(days), me)
         except comun.MailError as exc:
             with self.lock:
-                self.error = exc.kind
+                self.error, self.failed_at = exc.kind, time.time()
             raise
         for m in msgs:
             if m["kind"] in ("persona", "respuesta"):
@@ -49,12 +50,16 @@ class Mailbox:
 
     def ensure(self, fetcher, llm=None, me=None, max_age=300, wait=8):
         """Refreshes in a thread when the state is older than max_age and waits up to `wait` seconds for it."""
-        if time.time() - self.at <= max_age:
+        def stale():
+            # After a failure, not again for a minute: without network every question waited for the whole timeout.
+            return time.time() - self.at > max_age and time.time() - self.failed_at >= 60
+
+        if not stale():
             return
 
         def run():
             with self.busy:
-                if time.time() - self.at > max_age:
+                if stale():
                     try:
                         self.refresh(fetcher, llm, me)
                     except comun.MailError:

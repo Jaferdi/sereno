@@ -15,6 +15,9 @@ from sereno.voz import microfono, transcripcion
 # 100 ms chunks of voice in a row that cut Jarvis off: long enough that a cough or a click doesn't.
 BARGE_CHUNKS = 4
 
+# Seconds before loading the wake model again: the first run downloads it, and there may be no network yet.
+DETECTOR_RETRY = 30
+
 # The order ends after this much silence once it has begun (100 ms chunks): long enough that a breath
 # doesn't close it, since "abre el navegador, ... y busca Dune 3" is one order.
 ORDER_PAUSE_CHUNKS = 7
@@ -37,7 +40,8 @@ class WakeDetector:
         import openwakeword
         from openwakeword.model import Model
         self.threshold = threshold
-        bundled = "hey_jarvis" if os.path.exists(model) else model
+        # download_models takes names: a custom .onnx only needs the feature models that come with any of them.
+        bundled = "hey_jarvis" if model.endswith((".onnx", ".tflite")) else model
 
         def build():
             args = {"vad_threshold": vad_threshold}
@@ -104,11 +108,13 @@ class Listener:
         self.armed, self.cancelled = None, True
 
     def _run(self):
-        try:
-            detector = self.make_detector()
-        except Exception as exc:
-            self.status = "la palabra de activación no se pudo cargar: %s" % exc
-            return
+        while True:
+            try:
+                detector = self.make_detector()
+                break
+            except Exception as exc:
+                self.status = "la palabra de activación no se pudo cargar: %s" % exc
+                time.sleep(DETECTOR_RETRY)
         while True:
             if not self.enabled():
                 self.status = "apagado"

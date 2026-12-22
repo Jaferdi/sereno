@@ -1,7 +1,8 @@
 """Reading a job reply with the local model (or rules without it): rejection, step forward, interview..."""
 import json
-import os
+import threading
 
+from sereno import rutas
 from sereno.servicios.correo import clasificacion, comun
 
 
@@ -76,11 +77,14 @@ class Analyses:
 
     def __init__(self, path):
         self.path, self.data = path, {}
+        self.lock = threading.Lock()  # the mail watcher and the voice thread both analyze
         try:
             with open(path, encoding="utf-8") as f:
                 self.data = json.load(f)
         except (OSError, ValueError):
             pass
+        if not isinstance(self.data, dict):
+            self.data = {}
 
     def get(self, mid):
         return self.data.get(mid)
@@ -91,14 +95,11 @@ class Analyses:
             return cached
         result = analyze(msg, llm)
         if result["fuente"] == "llm":
-            self.data[msg["id"]] = result
-            _write(self.path, self.data)
+            with self.lock:
+                self.data[msg["id"]] = result
+                _write(self.path, self.data)
         return result
 
 
 def _write(path, data):
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    rutas.write_json(path, data, indent=1)

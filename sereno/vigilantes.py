@@ -29,17 +29,26 @@ def supervised(watcher, delay=5):
 
 
 def watch_games():
+    pending = False
     while True:
         try:
             name = partida.running_game()
             change = app.GAME.update(name is not None)
-            if change == "start" and app.BRAIN.local_model:
-                freed = app.BRAIN.free_gpu()
-                app.VOICE._log("juego abierto (%s): VRAM liberada (%s); cerebro en Claude" % (
-                    name or "pantalla completa", ", ".join(freed) or "nada cargado"))
+            if change == "start":
+                pending = bool(app.BRAIN.local_model)
             elif change == "end":
+                pending = False
                 app.VOICE._log("juego cerrado: vuelvo al modelo local")
                 app.BRAIN.warm()
+            if pending:
+                # Retried on the next polls: "start" comes only once and the game needs that VRAM.
+                try:
+                    freed = app.BRAIN.free_gpu()
+                    pending = False
+                    app.VOICE._log("juego abierto (%s): VRAM liberada (%s); cerebro en Claude" % (
+                        name or "pantalla completa", ", ".join(freed) or "nada cargado"))
+                except Exception as exc:
+                    app.VOICE._log("no he podido liberar la VRAM: %s" % _detail(exc))
             with app.STATS.lock:
                 stats = dict(app.STATS.gpu or {}, **app.STATS.temps)
             change = app.SESSIONS.update(name or None, stats)

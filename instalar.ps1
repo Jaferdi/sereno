@@ -42,7 +42,7 @@ Paso "LM Studio y el modelo $Modelo"
 # El modelo se descarga desde LM Studio (pestaña Discover); aquí solo se comprueba que el servidor lo ve.
 try { $modelos = (Invoke-RestMethod http://localhost:1235/v1/models -TimeoutSec 3).data.id }
 catch { throw "LM Studio no responde en el puerto 1235: abre LM Studio y arranca el servidor local en ese puerto." }
-if ($modelos -notcontains $Modelo) { throw "LM Studio no tiene el modelo $Modelo: descárgalo desde Discover (lo ves con lms ls)." }
+if ($modelos -notcontains $Modelo) { throw "LM Studio no tiene el modelo ${Modelo}: descárgalo desde Discover (lo ves con lms ls)." }
 Ok "modelo listo"
 # Opcional: la memoria por significado. Sin este modelo, la memoria busca por palabras.
 if (-not ($modelos | Where-Object { $_ -like "*embed*" })) {
@@ -51,7 +51,9 @@ if (-not ($modelos | Where-Object { $_ -like "*embed*" })) {
 
 Paso "Modelos de voz"
 New-Item -ItemType Directory -Force models, models\kokoro, models\whisper | Out-Null
-Ok "palabra de activación (openWakeWord descarga su modelo la primera vez)"
+# El modelo «oye Jarvis» está entrenado a mano y no se publica: sin él no hay nada que descargar aquí.
+if (Test-Path models\wake\oye_jarvis.onnx) { Ok "palabra de activación: tu modelo «oye Jarvis»" }
+else { Ok "palabra de activación: «hey Jarvis», en inglés (openWakeWord descarga su modelo la primera vez)" }
 $kokoro = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
 Descargar "$kokoro/kokoro-v1.0.int8.onnx" "models\kokoro\kokoro-v1.0.int8.onnx"
 Descargar "$kokoro/voices-v1.0.bin" "models\kokoro\voices-v1.0.bin"

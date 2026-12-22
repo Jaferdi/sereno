@@ -3,7 +3,6 @@
 Register it with: claude mcp add sereno -- python C:\\ruta\\PanelEscritorio\\mcp_sereno.py
 """
 import json
-import os
 import sys
 import urllib.error
 import urllib.parse
@@ -47,18 +46,24 @@ class PanelSlow(PanelDown):
 
 
 class Panel:
-    """The panel's API with a session of its own, kept on disk: logging in on every start would push the phone's and
-    the tablet's sessions out of the 20 the panel keeps."""
+    """The panel's API, with the token the running panel leaves in data/ for this PC."""
 
     def __init__(self, config_path=CONFIG_PATH, token_path=TOKEN_PATH):
-        self.config_path, self.token_path = config_path, token_path
-        with open(config_path, encoding="utf-8-sig") as f:
-            self.url = "http://127.0.0.1:%d" % json.load(f).get("port", 8800)
+        self.token_path = token_path
         try:
-            with open(token_path, encoding="utf-8") as f:
-                self.token = f.read().strip()
+            with open(config_path, encoding="utf-8-sig") as f:
+                port = int(json.load(f).get("port", 8800))
+        except (OSError, ValueError, TypeError, AttributeError):
+            port = 8800
+        self.url = "http://127.0.0.1:%d" % port
+        self.token = self._read_token()
+
+    def _read_token(self):
+        try:
+            with open(self.token_path, encoding="utf-8") as f:
+                return f.read().strip()
         except OSError:
-            self.token = ""
+            return ""
 
     def _request(self, path, data=None):
         body = urllib.parse.urlencode(data).encode() if data is not None else None
@@ -81,24 +86,13 @@ class Panel:
         except OSError:
             raise PanelDown("El panel de Sereno no está en marcha (%s). Arráncalo con «Iniciar panel.bat»." % self.url)
 
-    def _login(self):
-        with open(self.config_path, encoding="utf-8-sig") as f:
-            pin = json.load(f).get("pin", "")
-        self.token = ""
-        status, _, headers = self._request("/api/login", {"pin": pin})
-        cookie = headers.get("Set-Cookie", "") if headers else ""
-        if status != 200 or not cookie.startswith("pt="):
-            raise PanelDown("El panel no acepta el PIN de panel-config.json (HTTP %s)." % status)
-        self.token = cookie.split(";", 1)[0][3:]
-        os.makedirs(os.path.dirname(self.token_path), exist_ok=True)
-        with open(self.token_path, "w", encoding="utf-8") as f:
-            f.write(self.token)
-
     def call(self, path, data=None):
         status, out, _ = self._request(path, data)
-        if status == 401:
-            self._login()
+        if status == 401:  # the panel has restarted since this token was read
+            self.token = self._read_token()
             status, out, _ = self._request(path, data)
+            if status == 401:
+                raise PanelDown("El panel no reconoce este acceso. Reinícialo y vuelve a probar.")
         if status != 200:
             raise PanelDown("El panel contestó HTTP %s a %s." % (status, path))
         return out
@@ -107,7 +101,7 @@ class Panel:
 def summary(state):
     out = {k: state[k] for k in STATE_KEYS if k in state}
     out.update({k: v for k, v in state.items() if "temp" in k})
-    if state.get("ram_total"):
+    if state.get("ram_total") and state.get("ram_used") is not None:
         out["ram_gb"] = "%.1f/%.1f" % (state["ram_used"] / 2 ** 30, state["ram_total"] / 2 ** 30)
     if state.get("playing"):
         out["playing"] = {k: state["playing"].get(k) for k in ("title", "artist", "status")}
@@ -159,6 +153,8 @@ def handle(msg, panel):
             text, failed = run_tool(panel, name, params.get("arguments") or {})
         except PanelDown as exc:
             text, failed = str(exc), True
+        except Exception as exc:
+            return error(-32603, "La herramienta %s ha fallado: %s" % (name, exc))
         return ok({"content": [{"type": "text", "text": text}], "isError": failed})
     return error(-32601, "Método no soportado: %s" % method)
 

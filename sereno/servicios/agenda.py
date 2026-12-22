@@ -6,6 +6,7 @@ import csv
 import datetime
 import os
 import re
+import threading
 import time
 import urllib.request
 
@@ -299,7 +300,7 @@ def fetch(url, cache, fallback=None, tries=3, timeout=6, wait=1.0, opener=urllib
             with opener(url, timeout=timeout) as resp:
                 text = resp.read().decode("utf-8", "replace")
             if "BEGIN:VCALENDAR" in text:
-                tmp = cache + ".tmp"
+                tmp = "%s.%d.tmp" % (cache, threading.get_ident())  # two downloads of one feed must not share it
                 with open(tmp, "w", encoding="utf-8", newline="") as f:
                     f.write(text)
                 os.replace(tmp, cache)
@@ -373,7 +374,10 @@ def _entry_date(heading):
     m = re.search(r"(\d{1,2})\s+(\w{3})\w*\.?\s+(\d{4})", heading)
     if not m or m.group(2).lower() not in MONTHS:
         return None
-    return datetime.date(int(m.group(3)), MONTHS.index(m.group(2).lower()) + 1, int(m.group(1)))
+    try:
+        return datetime.date(int(m.group(3)), MONTHS.index(m.group(2).lower()) + 1, int(m.group(1)))
+    except ValueError:
+        return None
 
 
 def _items(block):

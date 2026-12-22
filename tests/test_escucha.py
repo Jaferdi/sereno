@@ -1,11 +1,15 @@
 import os
+import subprocess
 import sys
+import tempfile
+import threading
 import types
 import unittest
+import wave
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sereno import rutas  # noqa: E402
 from sereno.voz import escucha  # noqa: E402
 from sereno.voz import microfono  # noqa: E402
 from sereno.voz import transcripcion  # noqa: E402
@@ -177,6 +181,38 @@ class WhisperFilterTest(unittest.TestCase):
         self.assertFalse(transcripcion.is_speech(self.seg("sí sí sí sí sí sí sí sí sí sí", ratio=3.1)))
 
 
+class DetectorRetryTest(unittest.TestCase):
+    def test_a_detector_that_failed_to_load_is_tried_again(self):
+        tries, loaded = [], threading.Event()
+
+        def make():
+            tries.append(1)
+            if len(tries) < 2:
+                raise OSError("sin internet")
+            loaded.set()
+            return FakeDetector()
+
+        with mock.patch.object(escucha, "DETECTOR_RETRY", 0.01, create=True):
+            escucha.Listener(lambda f: None, lambda t: None, lambda f: None, enabled=lambda: False, detector=make)
+            self.assertTrue(loaded.wait(2))
+
+
+class BundledModelTest(unittest.TestCase):
+    def test_a_missing_custom_model_downloads_by_name_not_by_path(self):
+        asked = []
+
+        def model(**args):
+            raise ValueError("no está")
+
+        fake = types.ModuleType("openwakeword")
+        fake.utils = types.SimpleNamespace(download_models=asked.extend)
+        fake.model = types.SimpleNamespace(Model=model)
+        with mock.patch.dict(sys.modules, {"openwakeword": fake, "openwakeword.model": fake.model}):
+            with self.assertRaises(ValueError):
+                escucha.WakeDetector("no/existe/oye.onnx")
+        self.assertEqual(asked, ["hey_jarvis"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -247,23 +283,42 @@ class SileroCheckTest(unittest.TestCase):
         self.assertEqual((calls["command"], calls["idle"], calls["reject"]), ([], [False], []))
 
 
-@unittest.skipUnless(os.path.exists(os.path.join(rutas.ROOT, "data", "ultima-orden.wav")),
-                     "sin grabación real")
+SPEAK = """Add-Type -AssemblyName System.Speech
+$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono')
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$s.SetOutputToWaveFile($env:VOZ, $f)
+$s.Speak('Pon música y sube el volumen al cuarenta por ciento')
+$s.Dispose()"""
+
+
+def spoken_order():
+    """An order said by the Windows voice, so no recording of anyone is needed. None where it cannot speak."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "voz.wav")
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-Command", SPEAK], env=dict(os.environ, VOZ=path),
+                           check=True, capture_output=True, timeout=60)
+            with wave.open(path) as w:
+                return w.readframes(w.getnframes())
+        except (OSError, subprocess.SubprocessError, wave.Error, EOFError):
+            return None
+
+
 class RealVadTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        import wave
         import numpy
         cls.vad = transcripcion.Vad()
-        with wave.open(os.path.join(rutas.ROOT, "data", "ultima-orden.wav")) as w:
-            cls.voice = w.readframes(w.getnframes())
         rng = numpy.random.default_rng(0)
         cls.noise = (rng.normal(0, 3000, microfono.RATE * 2)).astype("<i2").tobytes()
         t = numpy.arange(microfono.RATE * 2) / microfono.RATE
         cls.tones = (8000 * numpy.sin(2 * numpy.pi * 440 * t) * (numpy.sin(2 * numpy.pi * 2 * t) > 0)).astype("<i2").tobytes()
 
-    def test_the_users_recorded_order_is_speech(self):
-        self.assertTrue(self.vad.has_speech(self.voice))
+    def test_a_spoken_order_is_speech(self):
+        voice = spoken_order()
+        if voice is None:
+            self.skipTest("Windows no puede sintetizar voz aquí")
+        self.assertTrue(self.vad.has_speech(voice))
 
     def test_noise_silence_and_beeps_are_not(self):
         for name, pcm in (("ruido", self.noise), ("silencio", b"\0\0" * microfono.RATE), ("pitidos", self.tones)):

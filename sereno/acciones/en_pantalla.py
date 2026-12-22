@@ -11,10 +11,27 @@ from sereno.windows import archivos, objetivo, pantalla, teclado, uia, ventanas
 
 
 SCREEN = {"stop": None}  # threading.Event of the on-screen task running now
+SCREEN_LOCK = threading.Lock()
 SCREEN_WAIT = 8  # seconds an on-screen task may hold the reply; longer ones are announced when they end
 # The whole sentence only: "para la música" during a task is still about the music.
 STOP_SCREEN = re.compile(r"^(para|parar|paralo|parala|detente|stop|cancela|cancelalo|dejalo|quieto|basta)"
                          r"(?: ya)?(?: jarvis)?$")
+
+
+def claim(stop):
+    """Checked and set in one locked step: two orders at once used to start two agents on the same screen."""
+    with SCREEN_LOCK:
+        if SCREEN["stop"]:
+            return False
+        SCREEN["stop"] = stop
+        return True
+
+
+def release(stop):
+    """Only its own event: a task that ends late must not leave a newer one deaf to "para"."""
+    with SCREEN_LOCK:
+        if SCREEN["stop"] is stop:
+            SCREEN["stop"] = None
 
 
 def reporter(order):
@@ -70,12 +87,11 @@ def screen_task(intent):
         say = "No veo ninguna ventana de %s abierta." % name if name else "Dime en qué programa lo hago."
         traza.TRACE.add("error", say)
         return say, None
-    if SCREEN["stop"]:
+    stop, box = threading.Event(), {}
+    if not claim(stop):
         say = "Ya estoy con otra cosa en la pantalla. Si quieres que la deje, dime «para»."
         traza.TRACE.add("note", say)
         return say, None
-    stop, box = threading.Event(), {}
-    SCREEN["stop"] = stop
     report = reporter(order)
     traza.TRACE.begin_task(order, "%s: %s%s" % (name or "pantalla", intent["goal"],
                                                  " (sigue tras tu sí)" if intent.get("approved") else ""))
@@ -97,7 +113,7 @@ def screen_task(intent):
             if not report.ended:
                 traza.TRACE.end_task(order, "error" if failure else ("risk" if box["out"].get("pending") else "done"),
                                      box["out"]["say"])
-            SCREEN["stop"] = None
+            release(stop)
 
     # A web booking takes minutes; run on the voice thread, it left Jarvis deaf to "para" all that time.
     worker = threading.Thread(target=work, daemon=True)

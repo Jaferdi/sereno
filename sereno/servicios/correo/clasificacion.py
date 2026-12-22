@@ -64,7 +64,7 @@ def classify(msg, me=None):
     automated = is_automated(msg)
     recruiting = bool(RECRUITING.search(local)) and not AUTOMATED.search(local)
 
-    if CODE.search(subject):
+    if automated and CODE.search(subject):
         return "ruido"
     if _in_domains(domain, SECURITY_DOMAINS) and SECURITY.search(subject):
         return "seguridad"

@@ -10,9 +10,6 @@
 <meta name="theme-color" content="#05080d">
 <link rel="manifest" href="/manifest.json">
 <link rel="apple-touch-icon" href="/icon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
 <title>Panel</title>
 <style>
 :root {
@@ -536,9 +533,12 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
   function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
   function text(id, v) { var el = $(id); if (el.textContent !== v) el.textContent = v; }
 
-  function req(method, url, body, cb) {
+  // Orders that go through a language model can take minutes.
+  var ASK_TIMEOUT = 200000;
+  function req(method, url, body, cb, timeout) {
     var x = new XMLHttpRequest();
     x.open(method, url, true);
+    x.timeout = timeout || 30000;
     if (method === "POST") {
       x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
       x.setRequestHeader("X-Panel", "1");
@@ -1334,7 +1334,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
     if (r.confirm) {
       var yes = document.createElement("button"), no = document.createElement("button");
       yes.className = "yes"; yes.textContent = "Sí, hazlo"; no.className = "no"; no.textContent = "Cancelar";
-      yes.onclick = function () { el.removeChild(yes); el.removeChild(no); ask(null, r.confirm); };
+      yes.onclick = function () { if (asking) return; el.removeChild(yes); el.removeChild(no); ask(null, r.confirm); };
       no.onclick = function () { el.removeChild(yes); el.removeChild(no); addMsg("Vale, no hago nada.", "bot"); };
       el.appendChild(document.createElement("br")); el.appendChild(yes); el.appendChild(no);
     }
@@ -1352,14 +1352,20 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
     }
     if (!r.pc) speak(r.reply, r.audio);  // pc: ya lo dijo el PC por su salida de audio
   }
+  // A second tap while an order is on its way would run it twice.
+  var asking = false;
+  function setAsking(on) { asking = on; $("aisend").disabled = on; }
   function ask(q, token) {
+    if (asking) return;
     if (!token) { if (!q) return; addMsg(q, "me"); }
+    setAsking(true);
     req("POST", "/api/ask", token ? "token=" + encodeURIComponent(token) : "text=" + encodeURIComponent(q), function (status, r) {
+      setAsking(false);
       if (status === 401) { showLogin(true); return; }
       if (status !== 200 || !r) { addMsg("No puedo hablar con el PC ahora mismo.", "bot", true); return; }
       showReply(r);
       poll();
-    });
+    }, ASK_TIMEOUT);
   }
   // noKeyboard is only passed when the voice opens the chat; that is what lets it close itself afterwards.
   function openAI(on, noKeyboard) {
@@ -1438,7 +1444,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
       if (status !== 200 || !r) { setWait(null); addMsg("No puedo hablar con el PC ahora mismo.", "bot", true); return; }
       if (r.error) { setWait(null); addMsg("No puedo escucharte: " + r.error, "bot", true); }
       renderVoice(r.voice);
-    });
+    }, ASK_TIMEOUT);
   }
   function setWakeBtn() {
     $("aiwake").className = wakeOn ? "" : "off";
@@ -1456,7 +1462,7 @@ body.eco #wrap, body.eco #bg { visibility: hidden; }
   });
   $("aibtn").onclick = function () { talk(!convOn); };
   $("aiclose").onclick = function () { if (convOn) talk(false); openAI(false); };
-  $("aisend").onclick = function () { var q = $("aiq").value.trim(); $("aiq").value = ""; ask(q); };
+  $("aisend").onclick = function () { if (asking) return; var q = $("aiq").value.trim(); $("aiq").value = ""; ask(q); };
   $("aiq").onkeyup = function (e) { if (e.keyCode === 13) $("aisend").onclick(); };
   $("aimic").onclick = function () { talk(!convOn); };
   $("aipriv").onclick = function () {

@@ -4,6 +4,7 @@ Runs through the Claude Code CLI (`claude -p`) so it uses the user's Claude subs
 returns a structured list of actions plus the spoken reply; the panel's own functions do the work. Any failure (not
 signed in, no internet, timeout) returns None so the caller falls back to the rule-based parser in asistente.py.
 """
+import collections
 import json
 import os
 import queue
@@ -16,7 +17,7 @@ from sereno import traza
 from sereno.asistente.flujo import ReplyStream
 from sereno.asistente.frases import asks_data, is_question, is_yes
 from sereno.asistente.herramientas import (CLAIMS_DONE, FILE_TOOLS, LOOKS_UP, QUIET_TOOLS, SPOKEN_TOOLS, build_schema,
-    build_schema_local, build_system, drop_empty, fix_order, local_fields, needs_internet, claims_done, to_intent)
+    Missing, build_schema_local, build_system, drop_empty, fix_order, local_fields, needs_internet, claims_done, to_intent)
 from sereno.asistente.llm import LLM_URL, _claude_exe, _post, llm_json, loaded_models, models_api
 
 
@@ -44,6 +45,7 @@ class Brain:
         self.pre, self.pre_lock = None, threading.Lock()
         self.spent, self.spent_lock = ["", 0], threading.Lock()  # [day, tokens], so the log shows what Jarvis spends
         self.said = ""  # the part of the last reply already spoken while it was being written
+        self.claude_off = False  # the lab measures the local model alone: nothing may go to Claude
 
     def _spawn(self, system, schema):
         # stream-json input: plain -p gives up after 3 s without stdin, shorter than a spoken order.
@@ -117,7 +119,7 @@ class Brain:
     def _exchange(self, proc, line):
         """Sends one message and yields Claude's output lines as they arrive (parsed JSON, or the raw text), within the
         timeout. Reading as it comes, rather than all at the end, is what lets the reply be spoken early."""
-        lines, errors = queue.Queue(), []
+        lines, errors = queue.Queue(), collections.deque(maxlen=50)
 
         def pump(pipe, put):
             for text in pipe:
@@ -143,7 +145,10 @@ class Brain:
                 yield json.loads(text)
             except ValueError:
                 yield text
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()  # the answer is already here; only the process is lingering
 
     @staticmethod
     def _partial(event, block, stream):
@@ -271,9 +276,15 @@ class Brain:
                     return data, "local"
             except Exception as exc:
                 self.log("local: %s, paso a Claude" % exc)
-        args, live = (build_system(ctx), build_schema(ctx), prompt), stream()
+        if self.claude_off:
+            raise RuntimeError("Claude desactivado")
+        args = (build_system(ctx), build_schema(ctx), prompt)
+        # With half a reply already said, a second stream would say a whole other one on top: the full reply is said once,
+        # at the end.
+        live = None if any(s.said for s in streams) else stream()
         data = self._call(*args, live) if live else self._call(*args)
-        said()
+        if live:
+            said()
         return data, "claude"
 
     def note(self, said, reply):
@@ -293,7 +304,11 @@ class Brain:
             if time.time() - self.last > HISTORY_TTL:
                 self.history = []
             lines = []
-            known = self.memory.relevant(text) if self.memory else []
+            try:
+                known = self.memory.relevant(text) if self.memory else []
+            except Exception as exc:
+                self.log("memoria: %s" % exc)
+                known = []
             if known:
                 lines.append("Lo que sabes del usuario:")
                 lines += ["- %s" % m["text"] for m in known]
@@ -419,7 +434,7 @@ class Brain:
             return " ".join(o for o in outputs if o), False
         except Exception as exc:
             self.log("claude: fallo en %s %s: %s" % (name, args, exc))
-            if isinstance(exc, ValueError) and name in FILE_TOOLS:
+            if isinstance(exc, Missing) or isinstance(exc, ValueError) and name in FILE_TOOLS:
                 return str(exc), True
             return "No he podido hacer %s." % (name or "eso").replace("_", " "), True
 

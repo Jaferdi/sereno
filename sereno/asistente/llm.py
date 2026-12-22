@@ -36,6 +36,8 @@ def llm_json(url, model, messages, schema, temperature, max_tokens, timeout, on_
     if on_text is None:
         out = _post(url + "/chat/completions", _chat_body(model, messages, schema, temperature, max_tokens, False),
                     timeout)
+        if not out.get("choices"):
+            raise RuntimeError("LM Studio: %s" % (out.get("error") or "respuesta vacía"))
         return json.loads(out["choices"][0]["message"]["content"]), out.get("usage") or {}
     req = urllib.request.Request(url + "/chat/completions",
                                  data=json.dumps(_chat_body(model, messages, schema, temperature, max_tokens,
@@ -51,7 +53,10 @@ def llm_json(url, model, messages, schema, temperature, max_tokens, timeout, on_
             payload = line[5:].strip()
             if payload == "[DONE]":
                 break
-            chunk = json.loads(payload)
+            try:
+                chunk = json.loads(payload)
+            except ValueError:
+                continue  # one broken line must not throw away the rest of the answer
             usage = chunk.get("usage") or usage
             for choice in chunk.get("choices") or []:
                 piece = (choice.get("delta") or {}).get("content")

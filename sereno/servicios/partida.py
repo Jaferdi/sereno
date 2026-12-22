@@ -8,14 +8,17 @@ import threading
 import time
 from ctypes import wintypes
 
+from sereno import rutas
+
 
 GAME_DIRS = (r"\steamapps\common", r"\epic games", r"\riot games", r"\xboxgames", r"\ea games")
 NOT_GAMES = (r"\launcher", r"\epic online services", r"\riot client","crashhandler", "crashreport", "easyanticheat", r"\redist",
              r"\wallpaper_engine", r"\steamworks shared", r"\steamvr")
 # Games installed outside any library folder, by executable name (Rocket League lives in J:\rocketleague).
 GAME_EXES = {"rocketleague.exe": "Rocket League"}
-GRACE = 2  # polls without the game before the session counts as over: a relaunch or loading screen is not an end
+GRACE = 6  # polls without the game before the session counts as over: a relaunch or loading screen is not an end
 MIN_SUMMARY = 10 * 60
+STALE = 5 * 60  # a saved session not seen for this long ended while the panel was closed
 kernel32 = ctypes.windll.kernel32
 
 
@@ -59,7 +62,7 @@ class GameMode:
     """On as soon as a game shows up, off only after `grace` polls without it: fullscreen detection drops on every
     alt-tab, and each false end reloaded the local model into the VRAM the game was using."""
 
-    def __init__(self, grace=6):
+    def __init__(self, grace=GRACE):
         self.grace, self.on, self.missing = grace, False, 0
 
     def update(self, playing):
@@ -94,6 +97,17 @@ class Sessions:
     def __init__(self, path):
         self.path, self.lock = path, threading.RLock()
         self.current, self.missing = None, 0
+        self.open_path = path + ".actual"  # the session in progress, so a restart of the panel does not lose it
+        try:
+            with open(self.open_path, encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, dict) and isinstance(saved.get("game"), str) and all(
+                    isinstance(saved.get(k), (int, float))
+                    for k in ("start", "seen", "clips", "gpu_max", "temp_max", "vram_max")):
+                self.current = saved
+        except (OSError, ValueError):
+            pass
+        self.restored = self.current is not None
 
     def _history(self):
         try:
@@ -106,6 +120,11 @@ class Sessions:
         """Feed one poll. Returns ("start", name), ("end", summary or None) or None."""
         now = now or time.time()
         with self.lock:
+            ended = None
+            if self.restored:
+                self.restored = False
+                if now - self.current["seen"] > STALE:
+                    ended = self._close(self.current["seen"])
             cur = self.current
             if name:
                 self.missing = 0
@@ -116,21 +135,23 @@ class Sessions:
                     return "end", ended
                 if not cur:
                     self._open(name, now, stats)
-                    return "start", name
+                    return ("end", ended) if ended else ("start", name)
                 cur["seen"] = now
                 cur["gpu_max"] = max(cur["gpu_max"], stats.get("gpu") or 0)
                 cur["temp_max"] = max(cur["temp_max"], stats.get("gpu_temp") or 0)
                 cur["vram_max"] = max(cur["vram_max"], stats.get("vram_used") or 0)
+                rutas.write_json(self.open_path, cur)
                 return None
             if cur:
                 self.missing += 1
                 if self.missing >= GRACE:
                     return "end", self._close(now)
-            return None
+            return ("end", ended) if ended else None
 
     def _open(self, name, now, stats):
         self.current = {"game": name, "start": now, "seen": now, "clips": 0, "gpu_max": stats.get("gpu") or 0,
                         "temp_max": stats.get("gpu_temp") or 0, "vram_max": stats.get("vram_used") or 0}
+        rutas.write_json(self.open_path, self.current)
 
     def _close(self, now):
         cur, self.current, self.missing = self.current, None, 0
@@ -138,23 +159,28 @@ class Sessions:
         cur["secs"] = round(cur["end"] - cur["start"])
         history = self._history()
         history.append(cur)
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        with open(self.path, "w", encoding="utf-8") as f:
-            json.dump(history[-500:], f, ensure_ascii=False)
+        rutas.write_json(self.path, history[-500:])
+        if os.path.exists(self.open_path):
+            os.remove(self.open_path)
         return self.summary(cur) if cur["secs"] >= MIN_SUMMARY else None
 
     def clip(self):
         with self.lock:
             if self.current:
                 self.current["clips"] += 1
+                rutas.write_json(self.open_path, self.current)
 
     def played_today(self, now=None):
         now = now or time.time()
-        midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
-        total = sum(max(0, s["end"] - max(s["start"], midnight)) for s in self._history() if s["end"] > midnight)
+        try:
+            midnight = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+        except (OverflowError, ValueError, OSError):  # a clock set outside what Windows can convert
+            return 0
         with self.lock:
+            total = sum(max(0, s["end"] - max(s["start"], midnight)) for s in self._history() if s["end"] > midnight)
             if self.current:
-                total += now - max(self.current["start"], midnight)
+                until = self.current["seen"] if self.restored else now
+                total += max(0, until - max(self.current["start"], midnight))
         return total
 
     def summary(self, s):

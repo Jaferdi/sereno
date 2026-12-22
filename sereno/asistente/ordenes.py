@@ -3,7 +3,7 @@ import time
 
 from sereno import acciones, app, traza
 from sereno.acciones import confirmar, en_pantalla
-from sereno.asistente import cerebro, reglas
+from sereno.asistente import cerebro, frases, reglas
 from sereno.servicios import juegos
 from sereno.windows import audio, objetivo, ventanas
 
@@ -71,6 +71,15 @@ def _ask(text, token, alts, on_sentence):
     if en_pantalla.SCREEN["stop"] and en_pantalla.STOP_SCREEN.match(reglas.clean(text)):
         traza.TRACE.add("note", "Paro la tarea en pantalla")
         en_pantalla.SCREEN["stop"].set()
+        return {"reply": "Vale, lo dejo."}
+    # Only the whole-answer forms take what is parked: any other order must leave it waiting.
+    said_yes = frases.ONLY_YES.match(text)
+    intent = confirmar.take_pending() if said_yes or frases.ONLY_NO.match(text) else None
+    if intent and said_yes:
+        traza.TRACE.add("note", "Confirmación de lo pendiente")
+        return acciones.run(intent)
+    if intent:
+        traza.TRACE.add("note", "Cancelo lo pendiente")
         return {"reply": "Vale, lo dejo."}
     ctx = assistant_context()
     intent = reglas.quick(text[:500], ctx)

@@ -241,7 +241,9 @@ def fix_order(actions, order):
         # It also picked cancelar_recordatorios 1 time in 3, which wiped the reminders.
         wrong = SHUTDOWN_TOOLS | (set() if re.search(r"recordatorio|alarma|temporizador|aviso", text)
                                   else {"cancelar_recordatorios"})
-        return [cancel if a.get("herramienta") in wrong else a for a in actions]
+        return [cancel if a.get("herramienta") in wrong
+                or a.get("herramienta") == "boton_panel" and a.get("id") in ("shutdown", "restart") else a
+                for a in actions]
     # Found by the lab: chat ("¿para qué nos quedamos así de quietos?") changed the volume, and "sube un poco el
     # volumen" set it to 50%. A volume change needs the order to speak of it, and a level needs a said number.
     if not VOLUME_WORDS.search(text):
@@ -343,8 +345,27 @@ def event_intent(args, ctx, now):
             "confirm": "¿Apunto «%s» %s%s?" % (title, spoken_day, when)}
 
 
+class Missing(ValueError):
+    """The model named a device, app or game that is not there; its message is said to the user as it is."""
+
+
+def pick(items, key, value, what):
+    found = next((item for item in items if item[key] == value), None)
+    if found is None:
+        raise Missing(what)
+    return found
+
+
+# Without these a null used to fall through to a default action: "musica" paused, "discord" muted.
+REQUIRED = {"musica": ("accion",), "poner_musica": ("consulta",), "poner_video": ("consulta",),
+            "abrir_web": ("consulta",), "escribir_texto": ("texto",), "buscar": ("donde", "consulta"),
+            "ventana": ("accion",), "apagar_en": ("segundos",), "boton_panel": ("id",), "discord": ("accion",)}
+
+
 def to_intent(name, args, ctx, now=None):
     """Maps a tool call to the same intent dicts the rule-based assistant produces, so execute() handles both."""
+    if any(args.get(field) in (None, "") for field in REQUIRED.get(name, ())):
+        raise ValueError("%s sin %s" % (name, "/".join(REQUIRED[name])))
     if name == "volumen_general":
         # Small models fill silenciar=false next to a new level; that must not turn "baja el volumen" into "unmute".
         if args.get("silenciar") or (args.get("silenciar") is False and args.get("nivel") is None
@@ -352,7 +373,7 @@ def to_intent(name, args, ctx, now=None):
             return {"do": "mute", "on": args["silenciar"]}
         if args.get("nivel") is not None:
             return {"do": "volume", "level": max(0, min(100, args["nivel"]))}
-        return {"do": "volume", "delta": args.get("cambio") or 10}
+        return {"do": "volume", "delta": 10 if args.get("cambio") is None else args["cambio"]}
     if name == "musica":
         acc = args["accion"]
         if acc in ("siguiente", "anterior"):
@@ -481,18 +502,18 @@ def to_intent(name, args, ctx, now=None):
     if name == "apagar_en":
         return {"do": "shutdown_in", "seconds": max(1, args["segundos"])}
     if name == "salida_audio":
-        dev = next(d for d in ctx["devices"] if d["label"] == args["dispositivo"])
+        dev = pick(ctx["devices"], "label", args.get("dispositivo"), "Ese dispositivo no está.")
         return {"do": "device", "id": dev["id"]}
     if name == "volumen_app":
-        app = next(a for a in ctx["apps"] if a["name"] == args["app"])
+        app = pick(ctx["apps"], "name", args.get("app"), "Esa aplicación no está sonando.")
         if args.get("silenciar") or (args.get("silenciar") is False and args.get("nivel") is None
                                      and args.get("cambio") is None):
             return {"do": "app", "app": app["app"], "mute": args["silenciar"]}
         if args.get("nivel") is not None:
             return {"do": "app", "app": app["app"], "level": max(0, min(100, args["nivel"]))}
-        return {"do": "app", "app": app["app"], "delta": args.get("cambio") or 15}
+        return {"do": "app", "app": app["app"], "delta": 15 if args.get("cambio") is None else args["cambio"]}
     if name == "lanzar_juego":
-        game = next(g for g in ctx["games"] if g["name"] == args["juego"])
+        game = pick(ctx["games"], "name", args.get("juego"), "Ese juego no está en la lista.")
         return {"do": "game", "appid": game["appid"]}
     if name == "buenas_noches":
         # qwen picks the bedtime routine for "apaga el pc en media hora" 2 times in 3: it paused the music and said

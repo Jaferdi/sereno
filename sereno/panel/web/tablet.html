@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="mobile-web-app-capable" content="yes">
-<link href="https://fonts.googleapis.com/css?family=Orbitron:400,500,700|Rajdhani:500,600,700" rel="stylesheet">
 <title>Panel</title>
 <!-- Mismo diseño HUD que index.html, escrito para el navegador de Android 4.0 (Sony Tablet S):
      sin grid, flex moderno, variables CSS, inset, vw/vh ni backdrop-filter. Se maqueta a tamaño fijo y se escala. -->
@@ -324,6 +323,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #05080d; color: #e
   function req(method, url, body, cb) {
     var x = new XMLHttpRequest();
     x.open(method, url, true);
+    x.timeout = 30000;
     if (method === "POST") {
       x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
       x.setRequestHeader("X-Panel", "1");

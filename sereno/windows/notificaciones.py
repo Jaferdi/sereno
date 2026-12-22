@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 import unicodedata
+import urllib.parse
 import xml.etree.ElementTree as ET
 
 
@@ -55,7 +56,7 @@ def read(path=DB, since=0.0):
     """Toasts in the notification centre, newest first: [{"app", "title", "body", "at"}]. since: unix time."""
     if not os.path.exists(path):
         return []
-    db = sqlite3.connect("file:%s?mode=ro" % path.replace("\\", "/"), uri=True, timeout=2)
+    db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(path.replace("\\", "/"), safe="/:"), uri=True, timeout=2)
     try:
         rows = db.execute("SELECT h.PrimaryId, n.Payload, n.ArrivalTime FROM Notification n "
                           "JOIN NotificationHandler h ON h.RecordId = n.HandlerId "

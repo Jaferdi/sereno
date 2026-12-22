@@ -111,7 +111,10 @@ def main(argv=None):
     global MEDIA, STATS
     argv = sys.argv[1:] if argv is None else argv
     setup()
-    if len(argv) == 2 and argv[0] in ("--permitir", "--quitar"):
+    if argv and argv[0] in ("--permitir", "--quitar"):
+        if len(argv) != 2:
+            print("Uso: server.py --permitir IP   |   server.py --quitar IP")
+            return
         return allow_device(argv[0], argv[1])
     from sereno import instancia, vigilantes
     from sereno.panel import servidor

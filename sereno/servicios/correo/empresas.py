@@ -39,16 +39,21 @@ def _tidy_position(text):
     return _title(GENDER.sub("", comun.clean(text or ""))) or None
 
 
-def company_key(name):
+def _company_words(name):
     t = comun._n(name)
     t = re.sub(r"\b(s\.?l\.?u?\.?|s\.?a\.?|iberia|group|grupo|spain|espana)(?=\W|$)", " ", t)
-    return re.sub(r"[^a-z0-9]", "", t) or re.sub(r"[^a-z0-9]", "", comun._n(name))
+    return re.findall(r"[a-z0-9]+", t) or re.findall(r"[a-z0-9]+", comun._n(name))
+
+
+def company_key(name):
+    return "".join(_company_words(name))
 
 
 def same_company(a, b):
-    """Equal keys, or one a prefix of the other ("Cívica" / "Cívica Soft")."""
-    ka, kb = company_key(a), company_key(b)
-    return ka == kb or (min(len(ka), len(kb)) >= 4 and (ka.startswith(kb) or kb.startswith(ka)))
+    """Equal keys, or the words of one start the other ("Cívica" / "Cívica Soft", but not "Meta" / "Metadata")."""
+    wa, wb = _company_words(a), _company_words(b)
+    short, long = sorted((wa, wb), key=len)
+    return "".join(wa) == "".join(wb) or (len("".join(short)) >= 4 and long[:len(short)] == short)
 
 
 def _domain_name(address):
@@ -59,12 +64,18 @@ def _domain_name(address):
     return base.split("-")[0].capitalize()
 
 
+PARTICLES = {"de", "del", "la", "las", "los", "di", "da", "van", "der", "von"}
+
+
 def _person_name(msg):
     """First name of a human sender, or None for mailboxes and robots."""
     name = (msg.get("name") or "").strip()
     if not name or clasificacion.GENERIC_NAME.search(name) or re.search(r"\d", name) or clasificacion.is_automated(msg):
         return None
-    first = name.split()[0]
+    words = (name.partition(",")[2] or name).split()  # "Apellidos, Nombre"
+    first = next((w for w in words if w.lower() not in PARTICLES), None)
+    if not first:
+        return None
     return first.capitalize() if first.isupper() or first.islower() else first
 
 

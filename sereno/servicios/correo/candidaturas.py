@@ -17,9 +17,15 @@ class Applications:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            self.seen, self.items = set(data.get("seen", [])), data.get("items", [])
         except (OSError, ValueError):
-            pass
+            return
+        data = data if isinstance(data, dict) else {}
+        seen, items = data.get("seen"), data.get("items")
+        if isinstance(seen, list):
+            self.seen = {s for s in seen if isinstance(s, str)}
+        if isinstance(items, list):
+            self.items = [a for a in items if isinstance(a, dict) and isinstance(a.get("empresa"), str)
+                          and a.get("estado") in ("enviada", "en_marcha", "rechazada")]
 
     def exists(self):
         return os.path.exists(self.path)
@@ -58,7 +64,7 @@ class Applications:
         if kind in ("persona", "respuesta") and (analysis or {}).get("fuente") == "reglas":
             return False
         self.seen.add(mid)
-        day = empresas._day(msg)
+        day = empresas._day(msg) or datetime.date.today().isoformat()
         if kind == "candidatura":
             empresa, puesto = empresas.application_info(msg)
             if empresa and not self._touch(empresa, puesto, day, True):
@@ -79,7 +85,8 @@ class Applications:
     def apply_all(self, msgs, analyses):
         """Oldest first, so a rejection lands after the confirmation it answers."""
         changed = False
-        for m in sorted(msgs, key=lambda m: m.get("date", "")):
+        # Without a usable Date it goes last: first, an older dated message would undo what it says.
+        for m in sorted(msgs, key=lambda m: (not m.get("date"), m.get("date", ""))):
             changed |= self.apply(m, m.get("kind") or clasificacion.classify(m), analyses.get(m["id"]))
         if changed or not self.exists():
             self.save()

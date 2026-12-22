@@ -67,8 +67,10 @@ def resolve(ruta):
         raise ValueError("Ese nombre no vale para una carpeta o archivo.")
     base = os.path.normpath(known_folder(key))
     path = os.path.normpath(os.path.join(base, *rest))
-    if os.path.commonpath([base, path]) != base:
-        raise ValueError("Esa ruta se sale de tus carpetas.")
+    # realpath follows junctions and links, which normpath takes at face value.
+    for root, target in ((base, path), (os.path.realpath(base), os.path.realpath(path))):
+        if os.path.normcase(os.path.commonpath([root, target])) != os.path.normcase(root):
+            raise ValueError("Esa ruta se sale de tus carpetas.")
     return path, key
 
 

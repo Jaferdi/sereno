@@ -457,5 +457,30 @@ class ServerTest(unittest.TestCase):
                              "Dime en qué programa lo hago.")
 
 
+class PressParentTest(unittest.TestCase):
+    """The card that would really be pressed passes the same checks as the label the model chose."""
+
+    def press(self, parent_name):
+        class El:
+            def __init__(self, name):
+                self.CurrentName = name
+
+        card, pressed = El(parent_name), []
+        walker = type("Walker", (), {"GetParentElement": lambda self, el: card})()
+        backend = object.__new__(uia.UIABackend)
+        backend.auto = type("Auto", (), {"ControlViewWalker": walker})()
+        backend._press_one = lambda el: el is card and not pressed.append(el.CurrentName)
+        backend._press_element(El("Total: 45 €"))
+        return pressed
+
+    def test_a_label_inside_a_pay_button_is_never_pressed(self):
+        for name in ("Pagar ahora", "Finalizar compra", "Usar esta tarjeta"):
+            with self.assertRaises(RuntimeError, msg=name):
+                self.press(name)
+
+    def test_a_harmless_card_is_still_pressed(self):
+        self.assertEqual(self.press("Servidor de amigos"), ["Servidor de amigos"])
+
+
 if __name__ == "__main__":
     unittest.main()

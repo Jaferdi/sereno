@@ -1,8 +1,10 @@
 """panel-config.json: defaults, loading and saving, and who may open the panel (allowed IPs, host names)."""
 import hashlib
 import json
+import logging
 import os
 import secrets
+import shutil
 import socket
 import time
 
@@ -61,22 +63,43 @@ DEFAULT_ACTIONS = [
 ]
 
 
-def load_config():
-    if os.path.exists(rutas.CONFIG):
+def _read_config():
+    """The saved config, or {} when there is none. A broken one is kept aside, not overwritten: it has the buttons."""
+    if not os.path.exists(rutas.CONFIG):
+        return {}
+    try:
         # utf-8-sig: Notepad and PowerShell 5.1 save JSON with a BOM.
         with open(rutas.CONFIG, encoding="utf-8-sig") as f:
             cfg = json.load(f)
-    else:
-        cfg = {}
+        if isinstance(cfg, dict):
+            return cfg
+    except ValueError:
+        pass
+    shutil.copyfile(rutas.CONFIG, rutas.CONFIG + ".roto")
+    logging.warning("%s no se puede leer: copia en %s.roto y arranco con la configuración por defecto",
+                    rutas.CONFIG, rutas.CONFIG)
+    return {}
+
+
+def load_config():
+    cfg = _read_config()
     changed = False
-    defaults = {"port": 8800, "pin": "%06d" % secrets.randbelow(1000000), "tokens": [], "actions": DEFAULT_ACTIONS}
+    defaults = {"port": 8800, "tokens": [], "actions": DEFAULT_ACTIONS}
     for key, value in defaults.items():
         if key not in cfg:
             cfg[key] = value
             changed = True
-    if cfg.get("version", 1) < 3:
-        cfg["actions"] = DEFAULT_ACTIONS
+    if not str(cfg.get("pin") or ""):
+        pin = "%06d" % secrets.randbelow(1000000)
+        # Shown only now: the file keeps the hash.
+        print("  PIN nuevo del panel: %s (apúntalo, en el fichero solo queda cifrado)" % pin)
+        cfg["pin"], changed = hash_pin(pin), True
+    if cfg.get("version", 1) < 3 or not isinstance(cfg["actions"], list):
+        cfg["actions"] = list(DEFAULT_ACTIONS)
         changed = True
+    usable = [a for a in cfg["actions"] if isinstance(a, dict) and "id" in a]
+    if len(usable) != len(cfg["actions"]):
+        cfg["actions"], changed = usable, True
     if cfg.get("version", 1) < 4:
         # Version 4 only adds the Discord buttons: keep the user's own buttons.
         ids = {a["id"] for a in cfg["actions"]}
@@ -102,6 +125,19 @@ def save_config(cfg):
     os.replace(tmp, rutas.CONFIG)
 
 
+def save_keys(cfg, keys):
+    """Writes only `keys` of cfg over what the file has now: a hand edit made while the panel runs survives."""
+    saved = _read_config()
+    if not saved:
+        return save_config(cfg)
+    for key in keys:
+        if key in cfg:
+            saved[key] = cfg[key]
+        else:
+            saved.pop(key, None)
+    save_config(saved)
+
+
 def find_action(action_id):
     with app.CONFIG_LOCK:
         return next((a for a in app.CONFIG["actions"] if a["id"] == action_id), None)
@@ -112,10 +148,10 @@ BLOCKED_SEEN = set()
 
 
 def save_live_config():
-    """save_config for the running panel (call with CONFIG_LOCK held). `server.py --permitir/--quitar` edits the file
+    """Saves what the running panel changes (call with CONFIG_LOCK held). `server.py --permitir/--quitar` edits the file
     from another process; writing the in-memory list back would undo it, so the file's current list wins."""
     app.CONFIG["allowed_ips"] = sorted(allowed_ips())
-    save_config(app.CONFIG)
+    save_keys(app.CONFIG, ("tokens", "voice", "private", "private_mic_was_muted", "allowed_ips"))
 
 
 def allowed_ips():

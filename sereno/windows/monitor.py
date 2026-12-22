@@ -257,7 +257,9 @@ class Stats:
 
 def status_reply(s):
     """How the PC is doing, said aloud, from a Stats.snapshot()."""
-    parts = ["Procesador al %d%%" % round(s["cpu"]), "memoria al %d%%" % round(s["ram_used"] * 100 / s["ram_total"])]
+    parts = ["Procesador al %d%%" % round(s["cpu"])]
+    if s.get("ram_total") and s.get("ram_used") is not None:
+        parts.append("memoria al %d%%" % round(s["ram_used"] * 100 / s["ram_total"]))
     if s.get("gpu") is not None:
         parts.append("gráfica al %d%%" % round(s["gpu"]))
     temps = [("procesador", s.get("cpu_temp")), ("gráfica", s.get("gpu_temp"))]

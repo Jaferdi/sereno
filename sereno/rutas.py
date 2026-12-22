@@ -1,6 +1,8 @@
 """Where things live. The code is in sereno/; what the user installs or keeps (config, data, models) stays at the root
 of the project, next to Iniciar panel.bat, as before the code moved into the package."""
+import json
 import os
+import threading
 
 
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
@@ -20,10 +22,23 @@ def data(*parts):
     return os.path.join(DATA, *parts)
 
 
+def write_json(path, value, **kw):
+    """Through a temporary file, so a crash never leaves half a file. One per thread: two writers never share it."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(value, f, ensure_ascii=False, **kw)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
 def use(data_dir=None, config=None):
-    """Points data/ and the config file somewhere else (the tests); called by app.setup()."""
+    """Points data/ and the config file somewhere else (the tests); called by app.setup(). Without an argument it goes
+    back to the default, so one setup() never inherits the folders of the one before."""
     global DATA, CONFIG
-    if data_dir:
-        DATA = data_dir
-    if config:
-        CONFIG = config
+    DATA = data_dir or os.environ.get("SERENO_DATA") or os.path.join(ROOT, "data")
+    CONFIG = config or os.environ.get("SERENO_CONFIG") or os.path.join(ROOT, "panel-config.json")

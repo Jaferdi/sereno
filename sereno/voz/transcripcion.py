@@ -175,5 +175,6 @@ class Early:
         if not job:
             return None
         # Also when it was dropped: the full transcription would only queue behind it.
-        job["done"].wait()
+        if not job["done"].wait(10):
+            return None
         return (job["text"] or None) if job["valid"] else None

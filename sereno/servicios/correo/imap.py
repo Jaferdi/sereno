@@ -126,12 +126,17 @@ def _iso(date_header):
     return d.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _search(conn, *criteria):
+def _search(conn, *criteria, strict=False):
+    """UIDs found. Without strict a failure is an empty answer: only Gmail knows X-GM-RAW."""
     try:
         typ, data = conn.uid("SEARCH", None, *criteria)
+        if typ != "OK":
+            raise imaplib.IMAP4.error("SEARCH " + typ)
     except imaplib.IMAP4.error:
+        if strict:
+            raise
         return []
-    return data[0].split() if typ == "OK" and data and data[0] else []
+    return data[0].split() if data and data[0] else []
 
 
 def _fetch_one(conn, uid, parts):
@@ -156,7 +161,8 @@ def fetch(user, password, days=3, imap=imaplib.IMAP4_SSL, host="imap.gmail.com",
         typ, _ = conn.select("INBOX", readonly=True)
         if typ != "OK":
             raise comun.MailError("imap", "SELECT " + typ)
-        uids = _search(conn, "SINCE", "%02d-%s-%d" % (since.day, comun.IMAP_MONTHS[since.month - 1], since.year))
+        uids = _search(conn, "SINCE", "%02d-%s-%d" % (since.day, comun.IMAP_MONTHS[since.month - 1], since.year),
+                       strict=True)
         tabs = {}
         for tab in ("social", "promotions"):
             query = '"category:%s after:%s"' % (tab, since.strftime("%Y/%m/%d"))
@@ -166,12 +172,16 @@ def fetch(user, password, days=3, imap=imaplib.IMAP4_SSL, host="imap.gmail.com",
         for uid in uids[-limit:]:
             fields = "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)]"
             try:
-                meta, head = _fetch_one(conn, uid, "(RFC822.SIZE %s%s)" % ("X-GM-LABELS " if with_labels else "", fields))
-            except imaplib.IMAP4.error:
-                if not with_labels:
-                    raise
-                with_labels = False
-                meta, head = _fetch_one(conn, uid, "(RFC822.SIZE %s)" % fields)
+                try:
+                    meta, head = _fetch_one(conn, uid, "(RFC822.SIZE %s%s)" % (
+                        "X-GM-LABELS " if with_labels else "", fields))
+                except imaplib.IMAP4.error:
+                    if not with_labels:
+                        raise
+                    meta, head = _fetch_one(conn, uid, "(RFC822.SIZE %s)" % fields)
+                    with_labels = False
+            except imaplib.IMAP4.error:  # one message deleted meanwhile or unreadable: the rest still count
+                continue
             headers = email.message_from_bytes(head)
             name, address = email.utils.parseaddr(headers.get("From", ""))
             address = address.lower()

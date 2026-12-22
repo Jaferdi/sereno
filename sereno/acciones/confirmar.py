@@ -15,7 +15,9 @@ def take_pending(token=None):
     """The parked intent, cleared in the same locked step, or None if there is none, it expired or the token is wrong.
     Checking and clearing separately let a double tap (or a tap plus a spoken "sí") run it twice."""
     with PENDING_LOCK:
-        if not PENDING["intent"] or time.time() >= PENDING["until"]:
+        if PENDING["intent"] and time.time() >= PENDING["until"]:
+            PENDING.update(token=None, intent=None)
+        if not PENDING["intent"]:
             return None
         if token is not None and not (PENDING["token"] and config.same_secret(token, PENDING["token"])):
             return None

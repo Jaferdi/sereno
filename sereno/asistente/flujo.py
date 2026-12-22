@@ -81,11 +81,16 @@ class ReplyStream:
                 if body[i + 1] == "u":
                     if i + 6 > len(body):
                         break
-                    out.append(json.loads('"%s"' % body[i:i + 6]))
-                    i += 6
-                    continue
-                out.append(json.loads('"%s"' % body[i:i + 2]))
-                i += 2
+                    size = 6
+                else:
+                    size = 2
+                try:
+                    out.append(json.loads('"%s"' % body[i:i + size]))
+                except ValueError:
+                    # "\z": the model made up an escape; keep the letter instead of losing the whole reply.
+                    out.append(body[i + 1])
+                    size = 2
+                i += size
                 continue
             out.append(c)
             i += 1

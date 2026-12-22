@@ -194,7 +194,7 @@ def apply(form, token=None, startup=None):
             raise ValueError(" ".join(errors))
         cfg.update(updates)
         if updates:
-            config.save_config({k: v for k, v in cfg.items() if k != "private"})
+            config.save_keys(cfg, updates)
     changed = sorted(updates)
     if "claude_prearranque" in updates and app.BRAIN is not None:
         app.BRAIN.prestart_always = updates["claude_prearranque"]

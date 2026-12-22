@@ -225,12 +225,13 @@ class UIABackend:
         walker = self.auto.ControlViewWalker
         for depth in range(3):
             if depth:
-                # Only the label was checked against RISKY: the card we would really press must pass it too.
+                # Only the label was checked: the card we would really press must pass the same checks.
                 try:
                     parent = (el.CurrentName or "").strip()
                 except Exception:
                     parent = ""
-                if parent and pantalla.RISKY.search(pantalla.norm(parent)):
+                if parent and any(rx.search(pantalla.norm(parent))
+                                  for rx in (pantalla.RISKY, pantalla.PAY, pantalla.CARD)):
                     raise RuntimeError("pulsarlo activaría «%s»; pídeme ese control por su nombre" % parent)
             if self._press_one(el):
                 return

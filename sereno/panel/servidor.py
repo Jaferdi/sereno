@@ -27,6 +27,9 @@ LOGIN_LOCK = threading.Lock()
 # swap the linked Client ID (which would unlink Spotify) by loading /spotify?client_id=... in an <img>.
 SPOTIFY_FORM = {"nonce": secrets.token_urlsafe(16)}
 GOOGLE_FORM = {"nonce": secrets.token_urlsafe(16)}  # the same protection for the Google Calendar link
+# For the MCP server: the PIN is stored hashed, so it cannot log in with it. The panel leaves this token in data/ and
+# only takes it from this PC.
+LOCAL_TOKEN = secrets.token_urlsafe(32)
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".png": "image/png", ".json": "application/json",
         ".svg": "image/svg+xml"}
@@ -88,6 +91,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authed(self):
         token = self._token()
+        if token and self.client_address[0] in ("127.0.0.1", "::1") and config.same_secret(token, LOCAL_TOKEN):
+            return True
         with app.CONFIG_LOCK:
             return config.token_valid(app.CONFIG["tokens"], token)
 
@@ -128,9 +133,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         path, _, query = self.path.partition("?")
         params = {k: v[0] for k, v in parse_qs(query).items()}
-        if path.startswith("/google"):
+        if path == "/google" or path.startswith("/google/"):
             return self._google(path, params)
-        if path.startswith("/spotify"):
+        if path == "/spotify" or path.startswith("/spotify/"):
             return self._spotify(path, params)
         if path == "/api/state":
             if not self._authed():
@@ -156,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send(401, {"error": "login"})
             since = params.get("since", "")
-            return self._send(200, traza.TRACE.snapshot(int(since) if since.isdigit() else 0))
+            return self._send(200, traza.TRACE.snapshot(int(since) if since.isdecimal() else 0))
         if path == "/api/diag":
             if not self._authed():
                 return self._send(401, {"error": "login"})
@@ -167,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "login"})
             cid = params.get("id", "")
             with app.VOICE.lock:
-                clip = app.VOICE.clips.get(int(cid)) if cid.isdigit() else None
+                clip = app.VOICE.clips.get(int(cid)) if cid.isdecimal() else None
             if clip is None:
                 return self._send(404, {"error": "sin audio"})
             # Safari asks for media in byte ranges and won't play a file served without them.
@@ -409,6 +414,14 @@ class PanelServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+def publish_local_token():
+    try:
+        with open(rutas.data("mcp-token"), "w", encoding="utf-8") as f:
+            f.write(LOCAL_TOKEN)
+    except OSError as exc:
+        print("No he podido guardar el acceso para agentes (MCP): %s" % exc)
+
+
 def serve(port):
     """Serves the panel until the process ends. With tls_cert/tls_key in the config (paths to a PEM certificate and
     its key) it serves HTTPS; without them, HTTP as always."""
@@ -418,6 +431,8 @@ def serve(port):
         print("No he podido abrir el panel en el puerto %d: %s" % (port, exc))
         print("  Puede que otro programa lo esté usando. Cambia \"port\" en panel-config.json o ciérralo.")
         raise SystemExit(1)
+    # Only once the port is ours: a second panel must not overwrite the token of the one that is running.
+    publish_local_token()
     scheme = "http"
     cert, key = app.CONFIG.get("tls_cert"), app.CONFIG.get("tls_key")
     if cert and key:

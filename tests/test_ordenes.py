@@ -50,7 +50,8 @@ class ClockTest(unittest.TestCase):
     def test_discord_presses_its_own_keybind_buttons(self):
         self.assertEqual(herramientas.to_intent("discord", {"accion": "microfono"}, {})["id"], "discordmute")
         self.assertEqual(herramientas.to_intent("discord", {"accion": "ensordecer"}, {})["id"], "discorddeafen")
-        self.assertEqual(herramientas.to_intent("discord", {"accion": None}, {})["id"], "discordmute")
+        with self.assertRaises(ValueError):
+            herramientas.to_intent("discord", {"accion": None}, {})
 
     def test_wake_up_alarm_without_period_is_in_the_morning(self):
         self.assertEqual(self.secs("alarma a las 7 y media para despertarme"), 13 * 3600 + 1800)
