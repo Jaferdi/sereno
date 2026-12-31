@@ -22,13 +22,28 @@ DETECTOR_RETRY = 30
 # doesn't close it, since "abre el navegador, ... y busca Dune 3" is one order.
 ORDER_PAUSE_CHUNKS = 7
 
+# When Parakeet checks the wake word (100 ms chunks since the detector fired) and how many chunks before that it takes.
+# It looks again 0.3 s later because the detector may fire before the word is over. One second first: after more of a
+# video it writes the video and drops the "oye Jarvis" at the end; two as a last resort, which a quiet room needs.
+WAKE_LOOKS = {0: (10,), 3: (10, 20)}
+# Called again this many seconds after a refusal, it is someone insisting, however Parakeet spells their "Jarvis".
+# Sooner than anyone can notice and say it again, it is the same talk going on.
+INSIST_SECS = (1.5, 6)
+
+NO_VOICE = "(Silero no oye a nadie hablando)"
+
 # How the recognizer may spell "Jarvis" in Spanish: Jarvis, Yarvis, Harvis, Charvis, Carvis, Jarbis, Jervis...
-# Parakeet writes "Harvey" or "Harveys" more often than not, and "Arvis", "Sarvis" or "Farvis" when the "J" is clipped.
-JARVIS_LIKE = r"(?:(?:j|y|ll|h|ch|sh|g|dj|c|k)[aáeé]r{0,2}[vb][ií]e?s?|[hj]arveys?|\w?[aáeé]r{1,2}[vb][ií]e?s?)"
+# Parakeet writes "Harvey" or "Harveys" more often than not, "Arvis", "Sarvis" or "Farvis" when the "J" is clipped, and
+# "Hazarvis" or "Tarby's" when it runs into the "oye". Without the "r" it needs the final "s": "oye, Javi" is someone
+# calling the user.
+JARVIS_LIKE = (r"(?:(?:j|y|ll|h|ch|sh|g|dj|c|k)[aáeé][vb][ií]e?s|"
+               r"(?!derb)\w*[aáeé]r{1,2}[vb](?:[iíy]e?|e[eiy])['’]?[sz]?)")
 
 
 def wake_pattern(wake_word):
-    return re.compile(r"\b%s\b" % (JARVIS_LIKE if wake_word == "jarvis" else re.escape(wake_word)), re.I)
+    # "Jarvis" counts whatever the word in Ajustes is: that setting does not change what the detector waits for.
+    word = JARVIS_LIKE if wake_word == "jarvis" else r"(?:%s|%s)" % (re.escape(wake_word), JARVIS_LIKE)
+    return re.compile(r"\b%s\b" % word, re.I)
 
 
 class WakeDetector:
@@ -73,14 +88,17 @@ WAKE_TAIL = r"(?:[vb][ií]e?s\b)"
 
 class Listener:
     """Runs in a background thread. on_wake() fires when the wake word is heard, on_command(texts) with what followed
-    (Parakeet's text), on_reject(text) when a wake-word hit turned out to be noise.
+    (Parakeet's text), on_reject(text) when a wake-word hit turned out to be something else or noise. on_early(text)
+    gives the order before the pause that closes it is over: it may still go on.
 
-    The wake word is openWakeWord, the end of the order is a pause that Silero hears, and the words are Parakeet's.
+    The wake word is openWakeWord's and Parakeet confirms it, the end of the order is a pause that Silero hears, and the
+    words are Parakeet's.
     """
 
     def __init__(self, on_wake, on_command, on_idle, wake_word="jarvis", enabled=lambda: True, debug_wav=None,
                  transcribe=None, wake_enabled=lambda: True, mic=lambda: None, on_reject=lambda text: None,
-                 before_wake=None, vad=None, speaking=lambda: False, on_barge=lambda: None, detector=None):
+                 before_wake=None, vad=None, speaking=lambda: False, on_barge=lambda: None, detector=None,
+                 on_early=lambda text: None):
         self.make_detector, self.wake_word, self.debug_wav, self.audio = detector, wake_word, debug_wav, []
         # speaking() is only true when Jarvis can't hear himself (headset): then talking over him cuts him off.
         self.vad, self.speaking, self.on_barge, self.replay = vad, speaking, on_barge, b""
@@ -92,8 +110,10 @@ class Listener:
         self.armed, self.followup, self.cancelled, self.eager = None, False, False, None
         # Whether the last order began with the wake word: in a turn opened without it, that marks a new order.
         self.woke = False
+        self.refused = 0.0  # when Parakeet last heard words that were not the wake word
         self.early, self.room_db = None, -60.0
         self.on_wake, self.on_command, self.on_idle, self.enabled = on_wake, on_command, on_idle, enabled
+        self.on_early = on_early
         self.status = "arrancando"
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -123,7 +143,9 @@ class Listener:
             mic = None
             try:
                 index, name = microfono.pick_microphone(self.mic())
-                mic = microfono.Microphone(index)
+                # 2 s of them: nobody reads the microphone while the wake word is checked, and the order comes right
+                # after.
+                mic = microfono.Microphone(index, buffers=20)
                 self.status = "escuchando (%s)" % name
                 self._loop(detector, mic)
                 self.status = "apagado"
@@ -141,18 +163,20 @@ class Listener:
 
     def _begin_order(self, via_wake):
         self.audio, self.pre_audio, self.via_wake = [], b"", via_wake
-        self.early = transcripcion.Early(self.transcribe, self.room_db) if self.transcribe else None
+        self.early = transcripcion.Early(self.transcribe, self.room_db, lambda text: self.on_early(
+            self._strip_wake(text))) if self.transcribe else None
 
     def _loop(self, detector, mic):
         fed = 0
         recent = collections.deque()  # (byte offset, chunk) for the last few seconds
         ordering, cmd_until, voiced, paused, spoke = False, 0.0, 0, 0, False
+        fired = None  # chunks since the detector fired, until Parakeet settles whether it was the wake word
         while self.enabled():
             data = mic.read()
             if self.cancelled:
                 # Cleared even with no order under way: a cancel() while idle (entering or leaving private mode)
                 # used to stay set and throw away the next "Jarvis, ..." as soon as it started.
-                self.cancelled = False
+                self.cancelled, fired = False, None
                 if ordering:
                     ordering, fed = False, 0
                     detector.reset()
@@ -164,7 +188,7 @@ class Listener:
                     self.armed, self.followup, self.eager = None, armed[2], armed[3]
                     self.on_wake(armed[2])
                     self._begin_order(via_wake=False)
-                    ordering, cmd_until, paused = True, time.time() + armed[1], 0
+                    ordering, cmd_until, paused, fired = True, time.time() + armed[1], 0, None
                     # What was said over Jarvis (barge-in) is the start of the turn, so there is voice already.
                     spoke = bool(self.replay)
                     if self.replay:
@@ -189,19 +213,29 @@ class Listener:
                         self.armed = (time.time(),) + self.armed[1:]
                         self.replay = b"".join(chunk for _, chunk in list(recent)[-(BARGE_CHUNKS + 2):])
                         continue
-                if not detector.heard(data):
+                if detector.heard(data):
+                    detector.reset()
+                    fired = 0
+                elif fired is not None:
+                    fired += 1
+                if fired not in WAKE_LOOKS:
                     continue
-                detector.reset()
+                chunks = [chunk for _, chunk in recent]
+                looks = [b"".join(chunks[-(before + fired):]) for before in WAKE_LOOKS[fired]]
+                if not self._called(looks, last=fired > 0):
+                    if fired:
+                        fired = None
+                    continue
                 self.armed, self.followup, self.eager = None, False, None
                 self.on_wake(False)
-                before = b"".join(chunk for _, chunk in recent)
                 self._begin_order(via_wake=True)
                 # The model fires at the end of the phrase, a little late: the chunk it fired on may already hold the
                 # first word of the order, and WAKE_TAIL strips what is left of "Jarvis" in it.
-                self._heard(data)
+                for chunk in chunks[-(fired + 1):]:
+                    self._heard(chunk)
                 if self.before_wake:
-                    self.pre_audio = before[-microfono.RATE * 2 * 4:]
-                ordering, cmd_until, paused, spoke = True, time.time() + 7, 0, False
+                    self.pre_audio = b"".join(chunks)[-microfono.RATE * 2 * 4:]
+                ordering, cmd_until, paused, spoke, fired = True, time.time() + 7, 0, False, None
                 recent.clear()
                 fed = 0
                 continue
@@ -228,6 +262,29 @@ class Listener:
                 ordering, fed = False, 0
                 detector.reset()
                 recent.clear()
+
+    def _called(self, looks, last):
+        """Whether Parakeet hears the wake word too: the detector alone scores "oye, ya has visto" like "oye Jarvis".
+        A voice it writes nothing for is trusted in the end: no model may be loaded yet."""
+        insisting = not last and INSIST_SECS[0] < time.time() - self.refused < INSIST_SECS[1]
+        if insisting or not self.transcribe:
+            return True
+        said = ""
+        for audio in looks:
+            try:
+                said = self.transcribe(audio) or said
+            except Exception:
+                pass
+            if self.wake_re.search(said):
+                return True
+        if not last:
+            return False
+        if said:
+            self.refused = time.time()
+        elif not self.vad or self.vad.has_speech(audio):
+            return True
+        self.on_reject(said or NO_VOICE)
+        return False
 
     def _heard(self, data):
         self.audio.append(data)
@@ -267,7 +324,7 @@ class Listener:
         text = self._strip_wake(heard)
         if not text:
             if self.via_wake and self.vad and not self.vad.has_speech(audio):
-                self.on_reject("(Silero no oye a nadie hablando)")
+                self.on_reject(NO_VOICE)
                 self.on_idle(True)
             else:
                 # An empty follow-up turn (the move window) would overwrite the last real order's recording.

@@ -5,9 +5,9 @@ import subprocess
 
 from sereno import app, config
 from sereno.acciones import action, botones, confirmar
-from sereno.asistente import reglas
+from sereno.asistente import nombres, reglas
 from sereno.servicios import juegos, uso
-from sereno.windows import monitor, teclado, ventanas, win32
+from sereno.windows import archivos, monitor, teclado, ventanas, win32
 
 
 def _button_asks(intent):
@@ -76,7 +76,8 @@ def launch_game(intent):
 
 @action("window")
 def window(intent):
-    return ventanas.run(intent["action"], intent.get("name"))
+    name = intent.get("name")
+    return ventanas.run(intent["action"], name, nombres.find(name, archivos.programs()) if name else None)
 
 
 @action("nav")

@@ -176,11 +176,12 @@ class LlmJsonTest(unittest.TestCase):
                 llm.llm_json("http://u", "m", [], {}, 0, 10, 1)
 
     def test_a_broken_stream_line_is_skipped(self):
-        lines = [b'data: {roto\n', b'data: {"choices": [{"delta": {"content": "{}"}}]}\n', b"data: [DONE]\n"]
+        lines = [b'data: {roto\n', b'data: {"choices": [{"delta": {"content": "hola"}}]}\n', b"data: [DONE]\n"]
         response = mock.MagicMock()
         response.__enter__.return_value = lines
-        with mock.patch.object(llm.urllib.request, "urlopen", return_value=response):
-            self.assertEqual(llm.llm_json("http://u", "m", [], {}, 0, 10, 1, on_text=lambda piece: None)[0], {})
+        with mock.patch.object(llm.urllib.request, "urlopen", return_value=response), \
+                mock.patch.object(llm, "server_open", return_value=True):
+            self.assertEqual(llm.llm_text("http://u", "m", [], 0, 10, 1)[0], "hola")
 
 
 # ---------------------------------------------------------------- servicios y correo
@@ -570,7 +571,7 @@ class McpLoginTest(unittest.TestCase):
 
             def serve_forever(self):
                 ready.set()
-                super().serve_forever()
+                super().serve_forever(0.01)
 
         for patcher in (mock.patch.object(servidor, "PanelServer", LocalServer),
                         mock.patch.object(servidor, "print", create=True)):

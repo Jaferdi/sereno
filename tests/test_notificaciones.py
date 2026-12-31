@@ -71,6 +71,17 @@ class NotificationsTest(unittest.TestCase):
         self.assertNotIn("examen", notificaciones.heads_up(items))
         self.assertIsNone(notificaciones.heads_up([{"app": "Steam", "title": "Oferta", "body": "", "at": T0}]))
 
+    def test_whatsapp_not_knowing_yet_is_not_someone_writing(self):
+        # "Mensaje de You may have new messages por WhatsApp", 11 times out of 33.
+        unknown = [{"app": "WhatsApp", "title": title, "body": "", "at": T0, "unread": 0}
+                   for title in ("You may have new messages", "Es posible que tengas nuevos mensajes.")]
+        self.assertIsNone(notificaciones.heads_up(unknown))
+        ana = {"app": "WhatsApp", "title": "Ana", "body": "¿Jugamos?", "at": T0}
+        self.assertEqual(notificaciones.heads_up(unknown + [ana]), "Mensaje de Ana por WhatsApp.")
+        # Asked for, it is still told: there may be a message.
+        self.assertEqual(notificaciones.spoken_summary(unknown[:1], now=T0),
+                         "No tienes mensajes. También hay un aviso de WhatsApp.")
+
     def test_missing_database_is_empty(self):
         self.assertEqual(notificaciones.read(os.path.join(self.tmp.name, "no.db")), [])
 

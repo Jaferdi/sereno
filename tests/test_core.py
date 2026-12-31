@@ -87,6 +87,44 @@ class BrainToolsTest(unittest.TestCase):
         brain._run_tool("recordar", {"texto": "Su perro se llama Toby"}, {}, {})
         self.assertEqual(saved, ["Su perro se llama Toby"])
 
+    def test_the_local_model_only_remembers_what_it_was_told(self):
+        # "acuérdate de que los jueves tengo gimnasio" was kept as "Su ciudad es Granada", one of its own examples.
+        for order, text, claude in (("acuérdate de que los jueves tengo gimnasio", "Su ciudad es Granada", True),
+                                    ("acuérdate de que los jueves tengo gimnasio", "Los jueves tiene gimnasio", False),
+                                    ("me he mudado a Bilbao", "Su ciudad es Bilbao", False),
+                                    ("que sepas que me llamo Ana", "Su nombre es Ana", False)):
+            with self.subTest(order=order, text=text):
+                saved = []
+                mem = type("M", (), {"save": lambda s, t, k: saved.append(t), "relevant": lambda s, t: []})()
+                brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".", memory=mem,
+                                      local_model="q")
+                brain._call_local = lambda *a: {"structured_output": {
+                    "acciones": [{"herramienta": "recordar", "texto": text, "tipo": "hecho"}], "respuesta": ""}}
+                brain._call = lambda *a: {"structured_output": {
+                    "acciones": [{"herramienta": "recordar", "texto": "de Claude", "tipo": "hecho"}], "respuesta": ""}}
+                brain.ask(order, {}, "situación")
+                self.assertEqual(saved, ["de Claude" if claude else text])
+
+    def test_the_local_model_does_not_answer_what_it_only_opens(self):
+        # "mira en Google cuándo juega el Madrid y dímelo" opened the search and made a date up, another one each time.
+        search, notes = {"herramienta": "buscar", "consulta": "x"}, {"herramienta": "abrir_programa", "nombre": "Bloc de notas"}
+        tab, tells = ({"herramienta": "en_pantalla", "texto": text, "nombre": "navegador"} for text in (
+            "nueva pestaña", "busca Teruel y dime cuántos habitantes tiene"))
+        for order, actions, reply, claude in (
+                ("mira en Google cuándo juega el Madrid y dímelo", [search], "Juega el domingo 27.", True),
+                ("abre el bloc de notas y dime qué pone", [notes], "No hay nada escrito.", True),
+                ("abre una pestaña, busca Teruel y dime cuántos habitantes tiene", [tab, search], "", True),
+                ("busca Teruel y dime cuántos habitantes tiene", [tells], "", False),
+                ("busca cuándo juega el Madrid", [search], "", False),
+                ("sube el volumen y dime la hora", [{"herramienta": "volumen_general", "cambio": 10}], "Son las dos.", False)):
+            with self.subTest(order):
+                who = []
+                brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".", local_model="q")
+                brain._call_local = lambda *a: {"structured_output": {"acciones": actions, "respuesta": reply}}
+                brain._call = lambda *a: who.append("claude") or {"structured_output": {"acciones": [], "respuesta": "x"}}
+                brain.ask(order, {}, "situación")
+                self.assertEqual(bool(who), claude)
+
     def test_goodnight_asks_then_shuts_down_in_15_s_and_offers_cancel(self):
         self.assertEqual(herramientas.to_intent("buenas_noches", {"segundos": None}, {}),
                          {"do": "goodnight", "say": "", "shutdown": 15})
@@ -170,14 +208,11 @@ class LocalSchemaTest(unittest.TestCase):
         self.assertEqual(herramientas.drop_empty(kept), kept)
 
     def test_local_model_writes_only_used_fields_and_gets_the_rest_as_null(self):
-        import io
-        import json
         from unittest import mock
         schema = herramientas.build_schema_local({})
-        reply = {"choices": [{"message": {"content": json.dumps(
-            {"acciones": [{"herramienta": "volumen_general", "cambio": -10}], "respuesta": "Bajo."})}}]}
         brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".", local_model="q")
-        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(reply).encode())), mock.patch.object(brain, "_pin"):
+        with mock.patch.object(cerebro, "llm_text", return_value=("volumen_general(cambio=-10)", {})), \
+                mock.patch.object(brain, "_pin"):
             action = brain._call_local("s", schema, "p")["structured_output"]["acciones"][0]
         self.assertEqual((action["cambio"], action["nivel"], action["silenciar"]), (-10, None, None))
         self.assertEqual(herramientas.to_intent(action["herramienta"], action, {}), {"do": "volume", "delta": -10})
@@ -235,16 +270,49 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(popen.call_count, 1)
         self.assertEqual(data["structured_output"]["respuesta"], "56")
         self.assertIn('"content": "siete por ocho"', proc.stdin.write.call_args[0][0])
-        self.assertIsNone(b.pre)
+        self.assertFalse(b.pre)
 
     def test_unused_prestart_is_killed_and_never_reused(self):
         from unittest import mock
         b = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".")
         old = mock.Mock()
-        b.pre = ((herramientas.build_system({}), json.dumps(herramientas.build_schema({}))), old, time.time())
+        b.pre["orden"] = ((herramientas.build_system({}), json.dumps(herramientas.build_schema({}))), old, time.time())
         b._expire(old)
         old.kill.assert_called_once()
-        self.assertIsNone(b.pre)
+        self.assertFalse(b.pre)
+
+    def test_the_next_decision_on_screen_is_started_while_this_one_is_carried_out(self):
+        from unittest import mock
+        b = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".")
+        press = {"accion": "pulsar", "control": "Sonido", "texto": None}
+        started = []
+
+        def popen(cmd, **kw):
+            steps = [press] if len(started) < 2 else []
+            result = {"type": "result", "structured_output": {"falta": "", "pasos": steps, "frase": ""}}
+            proc = mock.Mock(stdout=iter([json.dumps(result) + "\n"]), stderr=iter([]))
+            proc.poll.return_value = None
+            started.append(cmd)
+            return proc
+
+        def ready():
+            for _ in range(50):
+                if b.pre:
+                    return True
+                time.sleep(0.02)
+        with mock.patch("subprocess.Popen", side_effect=popen):
+            b.expect("sistema", {"type": "object"})
+            self.assertTrue(ready())
+            for processes in (2, 3):
+                self.assertEqual(b.decide("sistema", {"type": "object"}, "Objetivo: x")["pasos"], [press])
+                self.assertTrue(ready())
+                self.assertEqual(len(started), processes)
+            # The last one has nothing left to do, so nothing comes after it.
+            self.assertEqual(b.decide("sistema", {"type": "object"}, "Objetivo: x")["pasos"], [])
+            time.sleep(0.05)
+        self.assertEqual((len(started), b.pre), (3, {}))
+        # A window needs no web searches, and their descriptions are only more to read.
+        self.assertEqual([cmd[cmd.index("--tools") + 1] for cmd in started], ["", "", ""])
 
     def test_spoken_data_replaces_model_guess(self):
         b = self.brain(None)

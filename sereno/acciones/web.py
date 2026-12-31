@@ -4,9 +4,10 @@ import subprocess
 import threading
 from urllib.parse import quote_plus
 
-from sereno import app, traza
+from sereno import acciones, app, traza
 from sereno.acciones import action, en_pantalla
-from sereno.asistente import reglas
+from sereno.asistente import nombres
+from sereno.servicios import juegos
 from sereno.windows import archivos, ventanas
 
 
@@ -26,27 +27,33 @@ def _to_trash(intent):
 
 @action("files", confirm=_to_trash)
 def files(intent):
+    name = intent.get("nombre")
+    site = ventanas.SITES.get(ventanas.norm(name)) if intent["op"] == "abrir_programa" else None
+    # "YouTube" is the site even with YouTube Music installed.
+    if site and not nombres.find(name, archivos.programs(), least=nombres.SAME_NAME):
+        ventanas.open_site(site)
+        return "No tienes %s instalado; te abro la web." % name
     try:
-        return archivos.run(intent["op"], intent, reglas.best_match)
+        return archivos.run(intent["op"], intent, nombres.find)
     except ValueError:
-        site = ventanas.SITES.get(ventanas.norm(intent.get("nombre")))
-        if intent["op"] != "abrir_programa" or not site:
+        game = nombres.find(name, juegos.steam_games(), key=lambda g: g["name"]) \
+            if intent["op"] == "abrir_programa" else None
+        if not game:
             raise
-        os.startfile(site)
-        return "No tienes %s instalado; te abro la web." % intent["nombre"]
+        return acciones.run({"do": "game", "appid": game["appid"], "say": "Lanzando %s." % game["name"]})["reply"]
 
 
 @action("web")
 def open_web(intent):
     try:
-        programs = archivos.start_menu_programs()
+        programs = archivos.programs()
         programa = next(filter(None, (archivos.app_named(n, programs)
                                       for n in [intent["site"]] + ventanas.site_names(intent["site"]))), None)
     except (OSError, ValueError, subprocess.SubprocessError):
         programa = None
     if programa:
-        return archivos.open_program(programa, reglas.best_match)
-    os.startfile(ventanas.web_url(intent["site"], WEBS))
+        return archivos.open_program(programa, nombres.find)
+    ventanas.open_site(ventanas.web_url(intent["site"], WEBS))
     threading.Thread(target=en_pantalla.watch_opened, args=(intent["site"], app.VOICE.announce),
                      kwargs={"order": traza.TRACE.current()}, daemon=True).start()
     return intent.get("say") or "Abriendo %s." % intent["site"]

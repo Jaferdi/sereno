@@ -6,8 +6,8 @@ import time
 
 from sereno import app, traza
 from sereno.acciones import action, confirmar
-from sereno.asistente import reglas
-from sereno.windows import archivos, objetivo, pantalla, teclado, uia, ventanas
+from sereno.asistente import nombres
+from sereno.windows import archivos, atajos, objetivo, pantalla, teclado, uia, ventanas
 
 
 SCREEN = {"stop": None}  # threading.Event of the on-screen task running now
@@ -66,6 +66,7 @@ def watch_opened(name, announce, titles=None, sleep=time.sleep, tries=16, order=
 def screen_task(intent):
     """Runs the on-screen agent; when it stops before a step it cannot undo, parks the rest for the user's yes.
     Returns (spoken reply, confirmation token or None)."""
+    app.BRAIN.expect(pantalla.SYSTEM, pantalla.SCHEMA)
     hwnd, name = intent.get("hwnd"), intent.get("name")
     order = traza.TRACE.current()
     if not hwnd or not uia.user32.IsWindow(hwnd):
@@ -74,14 +75,16 @@ def screen_task(intent):
         if not hwnd and name:
             # Closed with the X, WhatsApp keeps running in the tray with no window; opening the app brings it back.
             try:
-                archivos.open_program(name, reglas.best_match)
+                archivos.open_program(name, nombres.find)
             except (OSError, ValueError, subprocess.SubprocessError):
-                pass
+                site = ventanas.SITES.get(ventanas.norm(name))
+                if site:
+                    ventanas.open_site(site, again=False)
         # "Abre WhatsApp y escríbele a Paco": the app was launched a moment ago and its window may not be there yet.
-        for _ in range(16 if name else 0):
+        for _ in range(160 if name else 0):
             if hwnd:
                 break
-            time.sleep(0.5)
+            time.sleep(0.05)
             hwnd = objetivo.find_window(name)
     if not hwnd:
         say = "No veo ninguna ventana de %s abierta." % name if name else "Dime en qué programa lo hago."
@@ -103,7 +106,8 @@ def screen_task(intent):
             box["out"] = pantalla.run(intent["goal"], app.BRAIN.decide,
                                       uia.UIABackend(hwnd, teclado.type_text, background=app.GAME.on),
                                       history=intent.get("history"), approved=intent.get("approved"), stop=stop.is_set,
-                                      site=intent.get("site"), login_ok=intent.get("login_ok", False), report=report)
+                                      site=intent.get("site"), login_ok=intent.get("login_ok", False), report=report,
+                                      known=None if intent.get("history") else atajos.known(intent["goal"]))
         except Exception as exc:
             failure.append(exc)
             app.VOICE._log("pantalla: %s" % exc)

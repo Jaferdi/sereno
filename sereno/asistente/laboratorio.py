@@ -313,12 +313,6 @@ class Lab:
 
 def idle_seconds():
     """Seconds since the last mouse or keyboard input on this PC."""
-    import ctypes
-
-    class LASTINPUTINFO(ctypes.Structure):
-        _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
-    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
-    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
-        return 0.0
-    return (ctypes.windll.kernel32.GetTickCount() - info.dwTime) / 1000.0
+    from sereno.windows import win32
+    return (win32.kernel32.GetTickCount() - win32.last_input()) / 1000.0
 

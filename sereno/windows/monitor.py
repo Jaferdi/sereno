@@ -6,7 +6,6 @@ import os
 import re
 import shutil
 import socket
-import subprocess
 import threading
 import time
 from ctypes import wintypes
@@ -31,19 +30,32 @@ def cpu_times():
     return procesos.filetime_to_int(idle), procesos.filetime_to_int(kernel) + procesos.filetime_to_int(user)
 
 
+class MIB_IF_ROW2(ctypes.Structure):
+    _fields_ = [
+        ("InterfaceLuid", ctypes.c_ulonglong), ("InterfaceIndex", wintypes.ULONG),
+        ("InterfaceGuid", ctypes.c_byte * 16), ("Alias", wintypes.WCHAR * 257), ("Description", wintypes.WCHAR * 257),
+        ("PhysicalAddressLength", wintypes.ULONG), ("PhysicalAddress", ctypes.c_byte * 32),
+        ("PermanentPhysicalAddress", ctypes.c_byte * 32), ("MtuToDirectionType", wintypes.ULONG * 7),
+        ("Flags", ctypes.c_ubyte), ("OperStatusToMediaConnectState", wintypes.ULONG * 3),
+        ("NetworkGuid", ctypes.c_byte * 16), ("ConnectionType", wintypes.ULONG), ("LinkSpeeds", ctypes.c_ulonglong * 2),
+        ("InOctets", ctypes.c_ulonglong), ("InDetail", ctypes.c_ulonglong * 8),
+        ("OutOctets", ctypes.c_ulonglong), ("OutDetail", ctypes.c_ulonglong * 8),
+    ]
+
+
 def net_bytes():
-    # netstat -e works without admin rights or extra packages; its "Bytes" row keeps that label in every language.
-    try:
-        out = subprocess.run(["netstat", "-e"], capture_output=True, text=True, timeout=5,
-                             creationflags=win32.CREATE_NO_WINDOW).stdout
-    except Exception:
+    """(received, sent) since the PC started, by the real network cards only: Windows lists each card again for every
+    filter on top of it, with the same bytes, and "netstat -e" added them all up (4 times the real traffic)."""
+    table = ctypes.c_void_p()
+    if win32.iphlpapi.GetIfTable2(ctypes.byref(table)):
         return None
-    for line in out.splitlines():
-        if line.strip().lower().startswith("bytes"):
-            nums = re.findall(r"\d+", line)
-            if len(nums) >= 2:
-                return int(nums[-2]), int(nums[-1])
-    return None
+    try:
+        count = wintypes.ULONG.from_address(table.value).value
+        rows = (MIB_IF_ROW2 * count).from_address(table.value + 8)
+        cards = [(row.InOctets, row.OutOctets) for row in rows if row.Flags & 1]  # HardwareInterface
+    finally:
+        win32.iphlpapi.FreeMibTable(table)
+    return sum(received for received, _ in cards), sum(sent for _, sent in cards)
 
 
 class PDH_FMT(ctypes.Structure):

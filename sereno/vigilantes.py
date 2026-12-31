@@ -1,9 +1,10 @@
-"""Background watchers: games, Windows notifications and mail."""
+"""Background watchers: games, Windows notifications, mail and LM Studio."""
 import time
 import traceback
 
 from sereno import app, salud
 from sereno.acciones import buzon
+from sereno.asistente import llm, ordenes
 from sereno.servicios import correo, partida
 from sereno.windows import notificaciones
 
@@ -119,4 +120,24 @@ def watch_mail():
             salud.SALUD.fail("mail", correo.ERRORS.get(getattr(exc, "kind", ""), exc))
 
 
-WATCHERS = (watch_games, watch_notifications, watch_mail)
+def watch_model():
+    """Keeps the local model ready to answer: with LM Studio's server closed Claude answers everything, and late (14 s
+    an order against 3 s, 22-12), and with the model out of memory the order that needs it waits 7 s for it. Not during
+    a game, when the local model is not used and LM Studio would only take memory."""
+    while True:
+        wait = 30
+        try:
+            if app.BRAIN.local_model and app.CONFIG.get("claude", True) and not app.GAME.on:
+                if not llm.server_open(app.BRAIN.llm):
+                    llm.start_server(app.BRAIN.llm)
+                    app.VOICE._log("modelo local: he abierto el servidor de LM Studio")
+                app.BRAIN.get_ready(ordenes.assistant_context)
+                salud.SALUD.ok("model")
+        except Exception as exc:
+            app.VOICE._log("modelo local: %s" % _detail(exc))
+            salud.SALUD.fail("model", exc)
+            wait = 300
+        time.sleep(wait)
+
+
+WATCHERS = (watch_games, watch_notifications, watch_mail, watch_model)

@@ -67,7 +67,7 @@ class StateEndpointTest(unittest.TestCase):
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), servidor.Handler)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
         with app.CONFIG_LOCK:
             app.CONFIG["tokens"].append(self.TOKEN)
         self.health = salud.Health()

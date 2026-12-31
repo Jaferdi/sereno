@@ -4,6 +4,7 @@ Windows are closed with WM_CLOSE, like clicking the X: the app can still ask to 
 import ctypes
 import os
 import re
+import time
 import unicodedata
 from ctypes import wintypes
 from urllib.parse import quote_plus
@@ -21,6 +22,7 @@ SITES = {
     "instagram": "https://www.instagram.com", "reddit": "https://www.reddit.com", "github": "https://github.com",
     "chatgpt": "https://chatgpt.com", "claude": "https://claude.ai", "maps": "https://maps.google.com",
     "google maps": "https://maps.google.com", "wikipedia": "https://es.wikipedia.org",
+    "discord": "https://discord.com/app",
 }
 # Spoken name -> process name, for apps whose .exe is not called what people say.
 PROCESS_ALIASES = {
@@ -42,6 +44,19 @@ def norm(text):
     text = unicodedata.normalize("NFD", (text or "").lower())
     text = "".join(c for c in text if unicodedata.category(c) != "Mn")
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 .]", " ", text)).strip()
+
+
+LAST_SITE = {"url": None, "at": 0.0}
+CHATS = ("discord", "whatsapp")  # one tab of them is enough, and loading another takes seconds
+
+
+def open_site(url, again=True):
+    """again=False leaves alone a page opened a moment ago: both halves of "abre Discord y escríbele a Paco" need it."""
+    from sereno.windows import objetivo
+    if again or url != LAST_SITE["url"] or time.time() - LAST_SITE["at"] > 10:
+        if not any(objetivo.to_tab(name) for name in site_names(url) if name in CHATS):
+            os.startfile(url)
+        LAST_SITE.update(url=url, at=time.time())
 
 
 def web_url(spoken, known=None):
@@ -144,6 +159,28 @@ def site_names(address):
     return [name for name, url in SITES.items() if host and re.sub(r"^https://(www\.)?", "", url).split("/")[0] == host]
 
 
+def in_title(name, title):
+    """Whether the window is that app or site, not one that mentions it: the app's own name (last part of the title)
+    holds it or another part starts with it ("Gatos - YouTube - Vivaldi"). "Automatización de WhatsApp — Claude" would
+    have taken the messages meant for WhatsApp."""
+    parts = [norm(p) for p in TITLE_PARTS.split(re.sub(r"^\(\d+\)\s*", "", title))]
+    return name in parts[-1] or any((p + " ").startswith(name + " ") for p in parts)
+
+
+def _says_its_name(name, title, process):
+    """Whether the title is the app's own ("Sin título - Paint", "DaVinci Resolve - Boda"). A terminal's says what runs
+    in it, and a browser's or a document's starts with the page."""
+    parts = [norm(p) for p in TITLE_PARTS.split(title)]
+    return process not in TERMINALS and (name == parts[-1] or name == parts[0] and process not in READING)
+
+
+def folder_app():
+    """Process of the program that opens the folders: whoever changed the Explorer for another still calls it that."""
+    path, size = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+    ctypes.windll.shlwapi.AssocQueryStringW(0, 2, "Folder", None, path, ctypes.byref(size))  # 2 = ASSOCSTR_EXECUTABLE
+    return os.path.splitext(os.path.basename(path.value))[0].lower()
+
+
 def match_windows(name, windows, closing=False):
     """windows: [(hwnd, title, process)] -> the hwnds that belong to the spoken app. Process name wins over title.
     closing: only sure matches, since a title guess could close the terminal or browser running something else."""
@@ -153,15 +190,21 @@ def match_windows(name, windows, closing=False):
         return []
     compact = q.replace(" ", "")
     by_process = [w for w in windows if norm(w[2]).replace(" ", "") in (compact, compact + ".exe")]
+    if q == "explorer" and not by_process:
+        manager = folder_app()
+        by_process = [w for w in windows if w[2].lower() == manager]
     if by_process:
         return [w[0] for w in by_process]
     if closing:
         word = re.compile(r"\b%s\b" % re.escape(spoken))
         return [w[0] for w in windows if norm(w[2]).split(".")[0] == compact
-                or norm(w[2]) == "applicationframehost" and word.search(norm(w[1]))]
+                or norm(w[2]) == "applicationframehost" and word.search(norm(w[1]))
+                or _says_its_name(spoken, w[1], w[2].lower())]
+    if len(compact) < 3:
+        return []
     # Store apps all live in ApplicationFrameHost, so only their title says which app they are.
-    return [w[0] for w in windows if len(compact) >= 3 and (compact in norm(w[2]).replace(" ", "")
-                                                           or q in norm(w[1]) or spoken in norm(w[1]))]
+    return ([w[0] for w in windows if compact in norm(w[2]).replace(" ", "")]
+            or [w[0] for w in windows if in_title(q, w[1]) or in_title(spoken, w[1])])
 
 
 user32 = ctypes.windll.user32 if os.name == "nt" else None
@@ -213,36 +256,52 @@ def restore_all():
     user32.PostMessageW(user32.FindWindowW("Shell_TrayWnd", None), WM_COMMAND, 416, 0)
 
 
-def act(action, name):
-    """action: cerrar | minimizar | maximizar | restaurar | enfocar. Returns how many windows it touched."""
-    hwnds = match_windows(name, list_windows(), closing=action == "cerrar")
+def bring_front(hwnd):
+    user32.ShowWindow(hwnd, SW["restaurar"] if user32.IsIconic(hwnd) else 5)
+    if user32.GetForegroundWindow() == hwnd:
+        return
+    # Windows gives the front only to the program that sent the last input; from the panel, a background one, the
+    # window just blinked in the taskbar. 0xE8 is a key no keyboard has and no app listens to.
+    user32.keybd_event(0xE8, 0, 0, 0)
+    user32.keybd_event(0xE8, 0, 2, 0)
+    user32.SetForegroundWindow(hwnd)
+
+
+def act(action, name, program=None):
+    """action: cerrar | minimizar | maximizar | restaurar | enfocar. name: None for the window in front. program: the
+    installed one that `name` stands for ("el lol"). Returns how many windows it touched."""
+    windows, closing = list_windows(), action == "cerrar"
+    if name:
+        hwnds = match_windows(name, windows, closing) or match_windows(program, windows, closing)
+    else:
+        front = user32.GetForegroundWindow()
+        hwnds = [w[0] for w in windows if w[0] == front]
     for hwnd in hwnds:
         if action == "cerrar":
             user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
         elif action == "enfocar":
-            user32.ShowWindow(hwnd, SW["restaurar"] if user32.IsIconic(hwnd) else 5)
-            user32.SetForegroundWindow(hwnd)
+            bring_front(hwnd)
         else:
             user32.ShowWindow(hwnd, SW[action])
     return len(hwnds)
 
 
-def run(action, name=None):
-    """Spoken reply for a window order."""
+def run(action, name=None, program=None):
+    """Spoken reply for a window order. program: as in act()."""
     if action == "minimizar_todo":
         minimize_all()
         return "Ventanas minimizadas."
     if action == "restaurar_todo":
         restore_all()
         return "Ventanas restauradas."
-    if not name:
+    if not name and action not in ("minimizar", "maximizar"):
         raise ValueError("¿Qué ventana?")
-    n = act(action, name)
+    n = act(action, name, program)
     if not n:
-        return "No veo ninguna ventana de %s abierta." % name
+        return "No veo ninguna ventana de %s abierta." % name if name else "No hay ninguna ventana delante."
     verb = {"cerrar": "Cierro", "minimizar": "Minimizo", "maximizar": "Maximizo", "restaurar": "Restauro",
             "enfocar": "Te pongo"}[action]
-    return "%s %s." % (verb, name)
+    return "%s %s." % (verb, name or "la ventana")
 
 
 # Keys for the short moves ("baja", "atrás"), sent to the window in front as the user would press them. None of them
@@ -253,6 +312,7 @@ NAV_KEYS = {"pagina_abajo": [(0x22,)], "pagina_arriba": [(0x21,)], "abajo": [(0x
             "pestana_anterior": [(0x11, 0x10, 0x09)]}
 
 
+TERMINALS = {"windowsterminal", "cmd", "powershell", "pwsh", "conhost"}
 # Windows where "baja" means the page: browsers, documents, PDFs and folders.
 READING = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "helium", "zen", "librewolf", "winword",
            "powerpnt", "excel", "acrord32", "acrobat", "sumatrapdf", "explorer", "notepad", "onenote", "obsidian"}

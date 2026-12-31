@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -67,21 +68,32 @@ class ReplyStreamTest(unittest.TestCase):
 
 class LocalStreamTest(unittest.TestCase):
     def test_lm_studio_events_feed_the_text(self):
-        answer = json.dumps({"acciones": [], "respuesta": "Hola."})
+        answer = "Hola. ¿Qué tal?"
         events = ["data: %s\n" % json.dumps({"choices": [{"delta": {"content": p}}]}) for p in pieces(answer, 4)]
         events += ["data: %s\n" % json.dumps({"choices": [], "usage": {"prompt_tokens": 5}}), "data: [DONE]\n"]
         got = []
-        with mock.patch.object(llm.urllib.request, "urlopen",
-                               return_value=io.BytesIO("".join(events).encode())) as urlopen:
-            data, usage = llm.llm_json("http://x/v1", "m", [], {}, 0, 10, 5, on_text=got.append)
+        with mock.patch.object(llm, "server_open", return_value=True), \
+                mock.patch.object(llm.urllib.request, "urlopen",
+                                  return_value=io.BytesIO("".join(events).encode())) as urlopen:
+            text, usage = llm.llm_text("http://x/v1", "m", [], 0, 10, 5, on_text=got.append)
         body = json.loads(urlopen.call_args[0][0].data)
         self.assertTrue(body["stream"])
         self.assertEqual("".join(got), answer)
-        self.assertEqual(data["respuesta"], "Hola.")
+        self.assertEqual(text, answer)
         self.assertEqual(usage, {"prompt_tokens": 5})
 
 
 class ClaudeStreamTest(unittest.TestCase):
+    def test_the_answer_does_not_wait_for_claude_to_close(self):
+        # Claude Code takes half a second to close after its last line, and every order it answered waited for that.
+        code = "import sys, time; sys.stdin.read(); print('{\"type\": \"result\"}', flush=True); time.sleep(60)"
+        proc = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        self.addCleanup(proc.__exit__, None, None, None)
+        self.addCleanup(proc.kill)
+        brain = cerebro.Brain("m", None, None, None, lambda line: None, ".", timeout=3)
+        self.assertEqual(list(brain._exchange(proc, "{}\n")), [{"type": "result"}])
+
     def test_structured_output_deltas_are_spoken_and_retries_are_not(self):
         said = []
         stream = flujo.ReplyStream(said.append)

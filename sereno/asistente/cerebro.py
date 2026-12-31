@@ -14,15 +14,18 @@ import threading
 import time
 
 from sereno import traza
-from sereno.asistente.flujo import ReplyStream
+from sereno.asistente import llamadas
+from sereno.asistente.flujo import Ahead, CallStream, ReplyStream
 from sereno.asistente.frases import asks_data, is_question, is_yes
 from sereno.asistente.herramientas import (CLAIMS_DONE, FILE_TOOLS, LOOKS_UP, QUIET_TOOLS, SPOKEN_TOOLS, build_schema,
-    Missing, build_schema_local, build_system, drop_empty, fix_order, local_fields, needs_internet, claims_done, to_intent)
-from sereno.asistente.llm import LLM_URL, _claude_exe, _post, llm_json, loaded_models, models_api
+    Missing, build_schema_local, build_system, drop_empty, fix_order, local_fields, made_up_memory,
+    needs_internet, claims_done, only_opens, to_intent, wrong_message)
+from sereno.asistente.llm import LLM_URL, _claude_exe, _post, llm_text, loaded_models, models_api
 
 
 HISTORY_TTL = 180
 PRESTART_TTL = 30  # a wake word with no order after it: the waiting Claude is killed after this
+AHEAD_TTL = 10  # the same words later than this are another order, with another time and another song playing
 
 
 class Brain:
@@ -39,19 +42,22 @@ class Brain:
         self.local_model, self.use_local, self.llm = local_model, use_local, llm
         self.prestart_always = prestart_always
         self.load_lock = threading.Lock()  # wake words 2 s apart while the ~6 s load runs must not start a second one
-        self.pinned = None  # instance id of the copy of local_model this process loaded
+        self.pinned = {}  # LM Studio model -> instance id of the copy this process loaded
+        self.primed = False  # whether that copy of local_model has read its instructions
         self.run_intent, self.park, self.confirm_pending, self.log = run_intent, park, confirm_pending, log
         self.lock = threading.Lock()
         self.history, self.last, self.order, self.forgot = [], 0.0, "", False
-        self.pre, self.pre_lock = None, threading.Lock()
+        # What for -> ((system, schema), a Claude already started that only waits for its message, since when).
+        self.pre, self.pre_lock = {}, threading.Lock()
         self.spent, self.spent_lock = ["", 0], threading.Lock()  # [day, tokens], so the log shows what Jarvis spends
         self.said = ""  # the part of the last reply already spoken while it was being written
+        self.ahead = None  # flujo.Ahead: the local model's answer to an order that may not be over
         self.claude_off = False  # the lab measures the local model alone: nothing may go to Claude
 
-    def _spawn(self, system, schema):
+    def _spawn(self, system, schema, web=True):
         # stream-json input: plain -p gives up after 3 s without stdin, shorter than a spoken order.
         cmd = [_claude_exe(), "-p", "--model", self.model, "--effort", "low",
-               "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch", "WebFetch",
+               *(("--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch", "WebFetch") if web else ("--tools", "")),
                "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "local",
                "--system-prompt", system, "--json-schema", json.dumps(schema),
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -65,40 +71,41 @@ class Brain:
                                 encoding="utf-8", errors="replace", cwd=self.workdir, env=env,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
-    def _take(self, system, schema):
+    def _take(self, system, schema, web):
         key = (system, json.dumps(schema))
         with self.pre_lock:
-            pre = self.pre
-            if pre and pre[0] == key and time.time() - pre[2] < PRESTART_TTL and pre[1].poll() is None:
-                self.pre = None
-                return pre[1]
-        return self._spawn(system, schema)
+            for use, (made_for, proc, since) in self.pre.items():
+                if made_for == key and time.time() - since < PRESTART_TTL and proc.poll() is None:
+                    del self.pre[use]
+                    return proc
+        return self._spawn(system, schema, web)
 
     def _expire(self, proc):
         with self.pre_lock:
-            if self.pre and self.pre[1] is proc:
-                self.pre = None
-                proc.kill()
+            for use, pre in list(self.pre.items()):
+                if pre[1] is proc:
+                    del self.pre[use]
+                    proc.kill()
 
-    def _prestart(self, context):
+    def _prestart(self, use, made_for, web=True):
+        """made_for() -> (system, schema), what the process is started with."""
         try:
-            ctx = context()
-            system, schema = build_system(ctx), build_schema(ctx)
-            proc = self._spawn(system, schema)
+            system, schema = made_for()
+            proc = self._spawn(system, schema, web)
         except Exception as exc:
             self.log("claude: no he podido prearrancar (%s)" % exc)
             return
         with self.pre_lock:
-            old, self.pre = self.pre, ((system, json.dumps(schema)), proc, time.time())
+            old, self.pre[use] = self.pre.get(use), ((system, json.dumps(schema)), proc, time.time())
         if old:
             old[1].kill()
         timer = threading.Timer(PRESTART_TTL, self._expire, [proc])
         timer.daemon = True
         timer.start()
 
-    def _call(self, system, schema, prompt, stream=None):
+    def _call(self, system, schema, prompt, stream=None, web=True):
         """Claude's structured answer. stream: a flujo.ReplyStream fed with the answer's JSON as Claude writes it."""
-        proc = self._take(system, schema)
+        proc = self._take(system, schema, web)
         msg = {"type": "user", "message": {"role": "user", "content": prompt}}
         data, block, tail = None, None, []
         for item in self._exchange(proc, json.dumps(msg, ensure_ascii=False) + "\n"):
@@ -143,9 +150,18 @@ class Brain:
             if text is None:
                 break
             try:
-                yield json.loads(text)
+                item = json.loads(text)
             except ValueError:
-                yield text
+                item = text
+            yield item
+            if isinstance(item, dict) and item.get("type") == "result":
+                # Its last line. Claude Code takes another half a second to close: nobody has to wait for that.
+                threading.Thread(target=self._close, args=(proc,), daemon=True).start()
+                return
+        self._close(proc)
+
+    @staticmethod
+    def _close(proc):
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -173,9 +189,15 @@ class Brain:
         """One structured answer for the on-screen agent (pantalla.py). Always Claude: asked to search for "modo
         oscuro" in Settings, qwen3.5:9b applied the dark theme 2 times out of 2; Claude searched."""
         started = time.time()
-        data = self._call(system, schema, prompt)
+        data = self._call(system, schema, prompt, web=False)
         self.log("pantalla: %.1f s, %s" % (time.time() - started, self.spend(data.get("usage") or {})))
+        if data["structured_output"].get("pasos"):
+            self.expect(system, schema)
         return data["structured_output"]
+
+    def expect(self, system, schema):
+        """Starts the Claude of the next decide() while the window takes the steps in: starting it takes 0.4 s."""
+        threading.Thread(target=self._prestart, args=("pantalla", lambda: (system, schema), False), daemon=True).start()
 
     def spend(self, usage, day=None, paid=True):
         """Log text for one call's tokens, the cached ones included (Claude reports only the uncached as input).
@@ -183,7 +205,9 @@ class Brain:
         day = day or time.strftime("%Y-%m-%d")
         cached = (usage.get("cache_creation_input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0)
         given, out = (usage.get("input_tokens") or 0) + cached, usage.get("output_tokens") or 0
-        line = "entrada %d%s, salida %d" % (given, " (%d de caché)" % cached if cached else "", out)
+        reasoning = usage.get("reasoning_tokens")
+        line = "entrada %d%s, salida %d%s" % (given, " (%d de caché)" % cached if cached else "", out,
+                                              " (%d razonando)" % reasoning if reasoning else "")
         if not paid:
             return line
         with self.spent_lock:
@@ -193,44 +217,96 @@ class Brain:
             total = self.spent[1]
         return "%s; hoy %d" % (line, total)
 
-    def _call_local(self, system, schema, prompt, stream=None):
+    def _local_text(self, system, prompt, on_text):
         try:
             with self.load_lock:
                 self._pin()
         except Exception as exc:
             self.log("local: no he podido cargar (%s)" % exc)
         # Short timeout: the model is loaded, so anything slower means a busy GPU and Claude is the better bet.
-        data, usage = llm_json(self.llm, self.local_model,
-                               [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                               schema, 0, 400, 20, on_text=stream.feed if stream else None)
+        return llm_text(self.llm, self.local_model,
+                        [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                        0, 400, 20, on_text)
+
+    def _local_args(self, text, ctx):
+        shown = self.examples.block(text) if self.examples else None
+        return build_system(ctx, local=True, examples=shown), build_schema_local(ctx)
+
+    def think_ahead(self, text, ctx, situation):
+        """Starts the local model on an order while the pause that closes it is still waited out: ask() takes the answer
+        if the order did end there. Nothing is done or said before that."""
+        if not (self.local_model and self.use_local()) or not self.lock.acquire(blocking=False):
+            return
+        try:
+            self._drop_ahead()
+            prompt = self._prompt(text, situation)
+            system, schema = self._local_args(text, ctx)
+            self.ahead = Ahead(text, system, schema, prompt,
+                               lambda on_text: self._local_text(system, prompt, on_text))
+        finally:
+            self.lock.release()
+
+    def _drop_ahead(self):
+        if self.ahead:
+            self.ahead.wanted, self.ahead = False, None
+
+    def _call_local(self, system, schema, prompt, stream=None):
+        write = stream.feed if stream else lambda piece: None
+        ahead, self.ahead = self.ahead, None
+        text, usage = ahead.read(write) if ahead else self._local_text(system, prompt, write)
         if stream is not None:
             stream.finish()
-        fields = local_fields(schema)
-        data["acciones"] = [dict(dict.fromkeys(fields), **a) for a in drop_empty(data.get("acciones") or [])]
+        data, fields = llamadas.read(text, schema), local_fields(schema)
+        data["acciones"] = [dict(dict.fromkeys(fields), **a) for a in drop_empty(data["acciones"])]
         return {"structured_output": data,
-                "usage": {"input_tokens": usage.get("prompt_tokens"), "output_tokens": usage.get("completion_tokens")}}
+                "usage": {"input_tokens": usage.get("prompt_tokens"), "output_tokens": usage.get("completion_tokens"),
+                          "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")}}
 
     def free_gpu(self):
         """Unloads every LM Studio model now; returns their names. Used when a game starts so it gets all the VRAM."""
-        loaded = loaded_models(self.llm)
-        self.pinned = None
-        for ids in loaded.values():
-            for instance in ids:
-                _post(models_api(self.llm) + "/unload", {"instance_id": instance}, 10)
+        with self.load_lock:  # a load under way would leave its model there for the whole game
+            loaded = loaded_models(self.llm)
+            self.pinned = {}
+            for ids in loaded.values():
+                for instance in ids:
+                    _post(models_api(self.llm) + "/unload", {"instance_id": instance}, 10)
         return list(loaded)
 
     def _pin(self):
-        """Leaves local_model loaded on purpose; call it holding load_lock.
-        LM Studio's Auto-Evict throws a just-in-time copy out to load the embedding model, and back, on every order
-        (~10 s each). Its API does not say how a copy was loaded, so one this process did not load is replaced."""
-        ids = loaded_models(self.llm).get(self.local_model, [])
-        if self.pinned in ids:
-            return
-        # Loading again would add a second copy: LM Studio keeps one instance per load call.
-        for instance in ids:
-            _post(models_api(self.llm) + "/unload", {"instance_id": instance}, 10)
-        body = {"model": self.local_model, "context_length": 8192}
-        self.pinned = _post(models_api(self.llm) + "/load", body, 60).get("instance_id")
+        """Leaves local_model, and the model that picks its examples, loaded on purpose; call it holding load_lock.
+        LM Studio's Auto-Evict throws a just-in-time copy out to load the other one, and back, on every order (~10 s
+        each), and an hour without orders takes it out too (1.6 s for the next one). Its API does not say how a copy
+        was loaded, so one this process did not load is replaced."""
+        loaded = loaded_models(self.llm)
+        wanted = [{"model": self.local_model, "context_length": 8192}]
+        if self.examples:
+            wanted.append({"model": self.examples.embed.model})
+        for body in wanted:
+            model = body["model"]
+            if self.pinned.get(model) in loaded.get(model, []):
+                continue
+            # Loading again would add a second copy: LM Studio keeps one instance per load call.
+            for instance in loaded.get(model, []):
+                _post(models_api(self.llm) + "/unload", {"instance_id": instance}, 10)
+            if model == self.local_model:
+                self.primed = False
+            self.pinned[model] = _post(models_api(self.llm) + "/load", body, 60).get("instance_id")
+
+    def get_ready(self, context):
+        """Loads the local model and has it read its instructions before anyone speaks: the first order after starting
+        the panel took 7.7 s, or 1.3 s with the model just loaded, against 0.3 s the ones after. Costs nothing while it
+        stays in memory. context() -> ctx, as in warm()."""
+        with self.load_lock:
+            if not self.use_local():
+                return  # a game began while LM Studio was opening
+            start = time.time()
+            self._pin()
+            if not self.primed:
+                system, _ = self._local_args("hola", context())
+                llm_text(self.llm, self.local_model,
+                         [{"role": "system", "content": system}, {"role": "user", "content": "hola"}], 0, 1, 20)
+                self.primed = True
+                self.log("local: cargado y listo en %.1f s" % (time.time() - start))
 
     def warm(self, context=None):
         """Starts loading the local model in the background, so the order that follows skips the ~7 s cold load.
@@ -240,7 +316,10 @@ class Brain:
         model goes first."""
         local = bool(self.local_model and self.use_local())
         if context is not None and (self.prestart_always or not local):
-            threading.Thread(target=self._prestart, args=(context,), daemon=True).start()
+            def made_for():
+                ctx = context()
+                return build_system(ctx), build_schema(ctx)
+            threading.Thread(target=self._prestart, args=("orden", made_for), daemon=True).start()
         if not local:
             return context is not None
 
@@ -250,6 +329,8 @@ class Brain:
         def load():
             try:
                 self._pin()
+                if self.examples:
+                    self.examples.prepare()
             except Exception as exc:
                 self.log("local: no he podido precargar (%s)" % exc)
             finally:
@@ -264,10 +345,10 @@ class Brain:
         streams = []
         self.said = ""
 
-        def stream(keep=lambda sentence: True):
+        def stream(kind, *keep):
             if on_sentence is None:
                 return None
-            streams.append(ReplyStream(on_sentence, keep))
+            streams.append(kind(on_sentence, *keep))
             return streams[-1]
 
         def said():
@@ -276,9 +357,10 @@ class Brain:
         if self.local_model and self.use_local():
             try:
                 # A sentence about looking something up means Claude will answer: it is not said.
-                shown = self.examples.block(self.order) if self.examples else None
-                args = (build_system(ctx, local=True, examples=shown), build_schema_local(ctx), prompt)
-                live = stream(lambda sentence: not (LOOKS_UP.search(sentence) or CLAIMS_DONE.search(sentence)))
+                started = (self.ahead.system, self.ahead.schema) if self.ahead else self._local_args(self.order, ctx)
+                args = (*started, prompt)
+                live = stream(CallStream,
+                              lambda sentence: not (LOOKS_UP.search(sentence) or CLAIMS_DONE.search(sentence)))
                 data = self._call_local(*args, live) if live else self._call_local(*args)
                 out = data["structured_output"]
                 tools = [a.get("herramienta") for a in out.get("acciones") or []]
@@ -286,9 +368,12 @@ class Brain:
                     self.log("local: necesita internet, paso a Claude")
                 elif claims_done(dict(out, acciones=fix_order(out.get("acciones") or [], self.order))):
                     self.log("local: dice que lo ha hecho sin acción, paso a Claude")
-                elif tools and set(tools) <= QUIET_TOOLS and asks_data(self.order) and not out.get("respuesta"):
-                    # Only opening something while the order asks to be told a thing: the rest of it was dropped.
+                elif only_opens(out, self.order):
                     self.log("local: solo abre y la orden pide un dato, paso a Claude")
+                elif wrong_message(out, self.order, prompt):
+                    self.log("local: un mensaje que nadie ha pedido o para quien nadie ha nombrado, paso a Claude")
+                elif made_up_memory(out, self.order):
+                    self.log("local: recuerda algo que nadie ha dicho, paso a Claude")
                 else:
                     said()
                     return data, "local"
@@ -299,10 +384,13 @@ class Brain:
         args = (build_system(ctx), build_schema(ctx), prompt)
         # With half a reply already said, a second stream would say a whole other one on top: the full reply is said once,
         # at the end.
-        live = None if any(s.said for s in streams) else stream()
+        live = None if any(s.said for s in streams) else stream(ReplyStream)
         data = self._call(*args, live) if live else self._call(*args)
         if live:
             said()
+        out = data["structured_output"]
+        fields = args[1]["properties"]["acciones"]["items"]["properties"]
+        out["acciones"] = [dict(dict.fromkeys(fields), **a) for a in out.get("acciones") or []]
         return data, "claude"
 
     def note(self, said, reply):
@@ -313,35 +401,40 @@ class Brain:
             self.history = (self.history + [("Usuario", said), ("Jarvis", reply)])[-12:]
             self.last = time.time()
 
+    def _prompt(self, text, situation, alts=()):
+        if time.time() - self.last > HISTORY_TTL:
+            self.history = []
+        lines = []
+        try:
+            known = self.memory.relevant(text) if self.memory else []
+        except Exception as exc:
+            self.log("memoria: %s" % exc)
+            known = []
+        if known:
+            lines.append("Lo que sabes del usuario:")
+            lines += ["- %s" % m["text"] for m in known]
+            lines.append("")
+        if self.history:
+            lines.append("Conversación reciente:")
+            lines += ["%s: %s" % (who, said) for who, said in self.history]
+            lines.append("")
+        lines += ["[%s]" % situation, "Orden: %s" % text]
+        if alts:
+            lines.append("Otras lecturas del reconocedor (pueden acertar un nombre propio): %s" % " / ".join(alts))
+        return "\n".join(lines)
+
     def ask(self, text, ctx, situation, alts=(), on_sentence=None):
         """Returns {"reply", "ok", "confirm"?, "spoken"?} or None when Claude can't be used right now.
         alts: the other recognizer's readings; it sometimes gets a proper name Whisper mangled ("o cine serrallo").
         on_sentence: see _think; "spoken" in the result is the part of the reply already handed to it."""
         with self.lock:
             self.order = text
-            if time.time() - self.last > HISTORY_TTL:
-                self.history = []
-            lines = []
-            try:
-                known = self.memory.relevant(text) if self.memory else []
-            except Exception as exc:
-                self.log("memoria: %s" % exc)
-                known = []
-            if known:
-                lines.append("Lo que sabes del usuario:")
-                lines += ["- %s" % m["text"] for m in known]
-                lines.append("")
-            if self.history:
-                lines.append("Conversación reciente:")
-                lines += ["%s: %s" % (who, said) for who, said in self.history]
-                lines.append("")
-            lines += ["[%s]" % situation, "Orden: %s" % text]
-            if alts:
-                lines.append("Otras lecturas del reconocedor (pueden acertar un nombre propio): %s" % " / ".join(alts))
+            if self.ahead and (self.ahead.order != text or time.time() - self.ahead.at > AHEAD_TTL):
+                self._drop_ahead()
+            prompt = self.ahead.prompt if self.ahead else self._prompt(text, situation, alts)
             started = time.time()
             try:
                 self.said = ""
-                prompt = "\n".join(lines)
                 data, provider = self._think(ctx, prompt, on_sentence) if on_sentence else self._think(ctx, prompt)
             except FileNotFoundError:
                 self.log("claude: no encuentro el programa claude")

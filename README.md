@@ -26,9 +26,12 @@ llama diciendo «Jarvis».
 - **Música y vídeo:** pone en Spotify una canción, un artista o una lista tuya por su nombre, y el último vídeo de un
   canal de YouTube.
 - **El PC:** volumen, ventanas, notificaciones de Windows, recordatorios, apagado programado y búsqueda de archivos.
-- **Manejar programas por voz:** «en Configuración ve a Bluetooth» o «en Spotify activa el aleatorio». Lee los botones,
-  pestañas y campos de la ventana con UI Automation y los pulsa sin mover tu ratón. Los mensajes los envía sin
-  preguntar; antes de borrar, comprar, cerrar o llamar, sí pregunta. Nunca lee ni rellena contraseñas. La idea viene de Freefall.
+- **Manejar programas por voz:** «en Configuración ve a Bluetooth», «en Spotify activa el aleatorio» o «mándale un hola
+  a Paco por WhatsApp». Lee los botones, pestañas y campos de la ventana con UI Automation y lleva el puntero hasta cada
+  uno para que veas lo que hace; si mueves el ratón, te lo deja. WhatsApp y Discord ignoran parte de lo que se les
+  pide por accesibilidad, así que ahí hace clic de verdad. Si el programa aún está cargando, espera; si no lo tienes
+  instalado (WhatsApp, Discord, YouTube…), usa su web. Los mensajes los envía sin preguntar; antes de borrar, comprar,
+  cerrar o llamar, sí pregunta. Nunca lee ni rellena contraseñas. La idea viene de Freefall.
 - **Panel web y tablet:** botones, estado y conversación desde el móvil o una tablet de la red local, protegidos con PIN,
   instalable como app (**PWA**). Incluye **Órdenes** (qué pasó con cada orden, paso a paso, y los avisos del fondo si
   algo falla) y **Ajustes** (ciudad, voz, micrófono, modelos, avisos, dispositivos permitidos, PIN, cerrar sesión y
@@ -51,8 +54,9 @@ micrófono ─▶ openWakeWord (palabra de activación) ─▶ Parakeet (transcr
                        Kokoro (voz) + panel web
 ```
 
-El modelo responde en JSON con un esquema fijo de herramientas, y el panel ejecuta cada acción. Cuando el modelo se
-equivoca de forma conocida, unas reglas le corrigen (por ejemplo, un rechazo leído como «informativo»).
+El modelo local contesta con una línea por acción, escrita como una llamada (`volumen_general(nivel=30)`), y el panel la
+ejecuta. Claude, que recoge lo que el local no sabe, responde en JSON con un esquema fijo de herramientas. Cuando el
+modelo se equivoca de forma conocida, unas reglas le corrigen (por ejemplo, un rechazo leído como «informativo»).
 
 ## Medido, no supuesto
 
@@ -131,7 +135,7 @@ Si prefieres hacerlo paso a paso:
    pip install -r requirements.txt
    ```
 
-2. **Instala [LM Studio](https://lmstudio.ai), descarga el modelo `nemotron-3.5-bolt-e4b-artemis` y arranca su servidor local en el puerto 1235.**
+2. **Instala [LM Studio](https://lmstudio.ai) y descarga el modelo `nemotron-3.5-bolt-e4b-artemis`.** Su servidor (puerto 1235) lo abre el panel, también si lo cierras después.
 
 3. **Descarga los modelos de voz en `models/`:**
 
@@ -242,8 +246,10 @@ Cada orden sigue este camino:
    despierte con la tele. Los nombres de tus programas y juegos se corrigen con lo que Sereno aprendió solo, diciéndolos
    con sus voces sintéticas (`data/nombres.json`). Si no saca nada, Silero comprueba que haya alguien hablando y no solo ruido.
 3. **Decidir.** El cerebro manda la frase al modelo local (Nemotron Bolt por defecto, o el que pongas en
-   `local_model`) con la lista de herramientas, y devuelve en JSON qué hacer y con qué datos. Si el modelo local no está
-   disponible, decide con reglas; si hace falta internet, se lo pregunta a Claude.
+   `local_model`) con la lista de herramientas, y devuelve qué hacer y con qué datos. Empieza a pensar en la pausa con la
+   que acabas la orden. Las órdenes claras que no hacen daño («sube el volumen», «abre Discord») las hace ya en esa
+   pausa; si resulta que seguías hablando, solo queda hacer el resto. Si el modelo local no está disponible, decide con
+   reglas; si hace falta internet, se lo pregunta a Claude.
 4. **Hacer y responder.** El panel ejecuta la acción y Kokoro dice la respuesta frase a frase: la primera suena mientras
    prepara el resto. Si la respuesta no lleva acciones (una pregunta, algo de internet), empieza a hablar mientras el
    modelo aún la está escribiendo. Las órdenes claras, como «sube el volumen» o «qué hora es», se saltan el modelo.
@@ -263,13 +269,14 @@ sereno/
 ├── instancia.py        Una sola instancia del panel por configuración (mutex de Windows)
 ├── diagnostico.py      El ZIP de diagnóstico que se descarga desde Ajustes
 ├── rutas.py            Dónde están data/, models/, la config y la web
-├── vigilantes.py       Hilos de fondo (con supervisor): juegos, notificaciones y correo
+├── vigilantes.py       Hilos de fondo (con supervisor): juegos, notificaciones, correo y LM Studio
 ├── mcp.py              Servidor MCP para que Claude Code u otros agentes usen Sereno
 ├── asistente/          Entender la orden
 │   ├── ordenes.py      De la orden a la respuesta: reglas, después el cerebro y, si falla, las reglas otra vez
 │   ├── reglas.py       Órdenes que se entienden sin modelo: horas, volumen, apagado, navegación...
 │   ├── cerebro.py      El cerebro: modelo local primero y Claude de respaldo, historial y herramientas en marcha
 │   ├── herramientas.py Instrucciones, esquema de herramientas y paso de cada herramienta a una orden
+│   ├── llamadas.py     Lo que contesta el modelo local: una línea por acción, escrita como una llamada
 │   ├── llm.py          LM Studio y dónde está el programa de Claude
 │   ├── frases.py       Qué significa un «sí», un «no» o una pregunta
 │   ├── memoria.py      Lo que le pides que recuerde, en SQLite
@@ -288,9 +295,9 @@ sereno/
 │   ├── transcripcion.py Parakeet/Whisper, detector de voz y transcripción adelantada
 │   ├── habla.py        La voz con Kokoro, frase a frase
 │   └── puente.py       Une micrófono, cerebro y voces (la del PC y la del móvil)
-├── windows/            El PC: audio, teclado, procesos, ventanas, pantalla (el agente, uia.py y objetivo.py), archivos,
-│                       notificaciones, arranque con Windows (arranque.py), lo que suena (media.ps1) y el estado
-│                       (CPU, GPU, temperaturas)
+├── windows/            El PC: audio, teclado, procesos, ventanas, pantalla (el agente, uia.py, objetivo.py, raton.py y
+│                       atajos.py, lo que hace sin modelo), archivos, notificaciones, arranque con Windows
+│                       (arranque.py), lo que suena (media.ps1) y el estado (CPU, GPU, temperaturas)
 ├── servicios/          Fuera del PC: correo/ (Gmail: imap, envío por SMTP, clasificación, análisis, empresas,
 │                       candidaturas, textos), agenda (ICS), calendario (iCloud), música (Spotify y YouTube), el tiempo
 │                       (Open-Meteo), recordatorios, rutinas programadas, partidas, juegos (Steam y Epic) y uso de
@@ -312,7 +319,7 @@ deshacer, se registra con `confirm=True` y pedirá tu «sí» antes de ejecutars
 | --- | --- |
 | Entiende mal lo que dices, o cosas en inglés sin sentido | Mira `data/voz.log`: si «oído=» nunca empieza por una frase con mayúscula y puntuación, el transcriptor no está contestando. En procesadores sin VNNI el modelo comprimido falla; `"stt_precision": "fp32"` fuerza el de precisión completa (es lo que hace `"auto"`) |
 | No se despierta | Que el micrófono sea el predeterminado de Windows. Con altavoces puede oírse a sí mismo: mejor con cascos |
-| Tarda mucho o dice que no ha podido | Que LM Studio esté abierto con el servidor en el puerto 1235 (`lms ps`) y que la GPU tenga VRAM libre |
+| Tarda mucho o dice que no ha podido | Si el panel no puede abrir el servidor de LM Studio (puerto 1235), avisa de que «el modelo local» está fallando y `data/voz.log` dice por qué. Si está abierto (`lms ps`), que la GPU tenga VRAM libre |
 | No habla por el PC | Faltan los ficheros de `models/kokoro/`. El estado del panel dice «sin kokoro» y la voz sale por el móvil |
 | La tablet no entra | La consola muestra «Bloqueado: IP…». Permítela con `python server.py --permitir IP` |
 | El correo da error | IMAP activado en Gmail y una contraseña de aplicación, no la de tu cuenta |
@@ -327,7 +334,8 @@ deshacer, se registra con `confirm=True` y pedirá tu «sí» antes de ejecutars
 
 - El audio y los correos se procesan en tu PC.
 - A Claude solo le llega el texto de la orden y el contexto que necesita, y solo cuando hace falta internet o mientras juegas. Nunca el audio ni tus correos.
-- Cuando le pides manejar un programa, Claude recibe los nombres y textos de los controles de esa ventana, sin
+- Cuando le pides manejar un programa, mandar un mensaje o ir a un apartado se hace sin modelo si en la ventana hay un
+  solo control o chat con ese nombre. En lo demás, Claude recibe los nombres y textos de los controles de esa ventana, sin
   capturas de pantalla y sin el contenido de los campos de contraseña. Decide Claude y no el modelo local porque
   qwen3.5:9b, al pedirle «busca modo oscuro» en Configuración, aplicó el tema oscuro las dos veces que se probó.
 - Las rutinas, las órdenes recientes (`data/ordenes.jsonl`) y los ajustes se guardan en tu PC.

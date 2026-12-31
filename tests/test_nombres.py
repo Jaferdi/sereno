@@ -54,6 +54,64 @@ class CorrectTest(unittest.TestCase):
         self.names.add("Slay the Spire 2", ["slight speed 2"])
         self.assertEqual(self.names.correct("juega al Slight Spire 2"), "juega al Slay the Spire 2")
 
+class FindTest(unittest.TestCase):
+    """The program someone means, however they say it. With the old fuzzy match "VS Code" opened RSCode, "OBS"
+    Obsidian and "Teams", not installed, Steam."""
+    PROGRAMS = ["Actualización de EA app", "ARC Raiders", "balenaEtcher", "Calculadora", "Cliente de Riot",
+                "Configuración", "Configuración del sistema", "Copias de seguridad de Windows", "Counter-Strike 2",
+                "DaVinci Control Panels", "Epic Games Launcher",
+                "DaVinci Resolve", "Destiny 2", "Developer PowerShell for VS", "EA", "English Academy",
+                "Explorador de archivos", "GitHub Desktop", "Grand Theft Auto V Enhanced", "KeePassXC",
+                "KeePassXC - User Guide", "League of Legends", "Microsoft Store", "Microsoft To Do", "Notepad++",
+                "OBS Studio", "Obsidian", "Panel de control", "Path of Exile 2", "Python 3.12 (64-bit)",
+                "Python 3.12 Manuals (64-bit)", "R.E.P.O.", "Rocket League sin EAC", "Rocket League Tracker", "RSCode",
+                "rustyfiles", "Skydive", "Spotifast", "Spotify", "Steam", "Telegram Desktop",
+                "The Binding of Isaac Rebirth", "UniGetUI", "Visual Studio Code", "Visual Studio Installer",
+                "Wallpaper Engine", "WhatsApp", "Windows PowerShell", "XBOX", "YouTube Music"]
+
+    def test_the_ways_people_say_a_name(self):
+        cases = {"Visual Studio Code": ("VS Code", "vscode", "visual studio", "visual studio code"),
+                 "OBS Studio": ("OBS", "obs estudio"), "EA": ("ea", "EA app"), "ARC Raiders": ("arc", "el arc raiders"),
+                 "Grand Theft Auto V Enhanced": ("gta", "el GTA 5", "gta v", "GTA cinco", "Grand Theft Auto"),
+                 "League of Legends": ("lol", "el LoL"), "Counter-Strike 2": ("cs", "CS 2", "el counter"),
+                 "Epic Games Launcher": ("epic", "epic games", "el launcher de Epic"),
+                 "Path of Exile 2": ("poe 2", "path of exile dos"), "Notepad++": ("notepad plus plus", "notepad"),
+                 "The Binding of Isaac Rebirth": ("el Isaac",), "R.E.P.O.": ("repo", "el repo"),
+                 "Windows PowerShell": ("powershell",), "Python 3.12 (64-bit)": ("python",),
+                 "Cliente de Riot": ("Riot Client", "riot"), "Microsoft Store": ("la tienda de Microsoft", "la tienda"),
+                 "Configuración": ("ajustes", "los ajustes", "la configuración"), "KeePassXC": ("keepass",),
+                 "Telegram Desktop": ("telegram", "la app de Telegram"), "Microsoft To Do": ("to do",),
+                 "Rocket League sin EAC": ("Rocket League", "el rocket"), "DaVinci Resolve": ("da vinci", "resolve"),
+                 "WhatsApp": ("wasap", "whats"), "Spotify": ("spotifi", "la aplicación de Spotify"),
+                 "balenaEtcher": ("etcher",), "Explorador de archivos": ("el explorador",),
+                 "Calculadora": ("la calcul",), "GitHub Desktop": ("github",), "Steam": ("steam",)}
+        for name, said in cases.items():
+            for text in said:
+                with self.subTest(text=text):
+                    self.assertEqual(nombres.find(text, self.PROGRAMS), name)
+
+    def test_what_is_not_installed_is_not_mistaken_for_another(self):
+        for text in ("Teams", "Microsoft Teams", "Roblox", "Skype", "Discord", "Rust", "Unity", "Unreal Engine", "Blender",
+                     "Photoshop", "Destiny 3", "panel de escritorio", "la app", "el juego", "", None):
+            with self.subTest(text=text):
+                self.assertIsNone(nombres.find(text, self.PROGRAMS))
+
+    def test_every_name_finds_itself(self):
+        for name in self.PROGRAMS:
+            self.assertEqual(nombres.find(name, self.PROGRAMS), name)
+
+    def test_least_asks_for_a_surer_match(self):
+        self.assertEqual(nombres.find("el counter", self.PROGRAMS, least=nombres.SURE), "Counter-Strike 2")
+        self.assertEqual(nombres.find("telegram", self.PROGRAMS, least=nombres.SAME_NAME), "Telegram Desktop")
+        # Something else is being asked for ("youtube" is the web) or more is being said than the name.
+        self.assertIsNone(nombres.find("youtube", self.PROGRAMS, least=nombres.SAME_NAME))
+        self.assertIsNone(nombres.find("spotify y pon musica", self.PROGRAMS, least=nombres.SURE))
+
+    def test_items_with_a_key(self):
+        games = [{"appid": "730", "name": "Counter-Strike 2"}, {"appid": "1", "name": "Path of Exile 2"}]
+        self.assertEqual(nombres.find("poe", games, key=lambda g: g["name"])["appid"], "1")
+
+
 class LearnTest(unittest.TestCase):
     """Sereno teaches itself each PC's names with its own synthetic voices: nobody has to record anything."""
 

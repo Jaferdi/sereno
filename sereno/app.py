@@ -118,7 +118,7 @@ def main(argv=None):
         return allow_device(argv[0], argv[1])
     from sereno import instancia, vigilantes
     from sereno.panel import servidor
-    from sereno.windows import monitor, multimedia
+    from sereno.windows import archivos, monitor, multimedia
 
     # Two panels for the same config would fight over the microphone, data/ and the port: the second one steps back.
     if not instancia.acquire(rutas.CONFIG):
@@ -127,6 +127,7 @@ def main(argv=None):
         return
     MEDIA = multimedia.MediaWatcher()
     STATS = monitor.Stats()
+    threading.Thread(target=archivos.programs, daemon=True).start()  # 0.7 s that the first order would wait
     VOICE.start()
     ROUTINES.start()
     for watcher in vigilantes.WATCHERS:

@@ -216,7 +216,7 @@ class Voice:
             debug_wav=os.path.join(rutas.DATA, "ultima-orden.wav"),
             transcribe=self._transcribe, before_wake=reglas.BEFORE_WAKE,
             on_reject=lambda text: self._log("falsa activación, no era para mí: %s" % text),
-            vad=self._vad(transcripcion), speaking=self._can_be_cut, on_barge=self._barge)
+            vad=self._vad(transcripcion), speaking=self._can_be_cut, on_barge=self._barge, on_early=self._early)
         try:
             speed = float(app.CONFIG.get("tts_speed", 1.05))
         except (TypeError, ValueError):
@@ -236,7 +236,7 @@ class Voice:
                         web.WEBS.update(ventanas.browser_sites())
                     except Exception as exc:
                         self._log("nombres: no he podido leer las webs del navegador (%s)" % exc)
-                    names = [g["name"] for g in juegos.steam_games()] + list(archivos.start_menu_programs()) + list(web.WEBS)
+                    names = [g["name"] for g in juegos.steam_games()] + list(archivos.programs()) + list(web.WEBS)
                     names = [n for n in dict.fromkeys(names) if nombres.worth(n)]
                     learnt = nombres.learn(names, self.names, self._synth, self.stt.text, busy=self._busy)
                     if learnt:
@@ -459,6 +459,11 @@ class Voice:
         with self.lock:
             self.listening = True
             self.conv_until = max(self.conv_until, time.time() + 30)
+
+    def _early(self, text):
+        # In the turn after a quiet move only moves count, and the rules know them.
+        if text and app.BRAIN and app.CONFIG.get("claude", True) and not self.nav_turn:
+            ordenes.think_ahead(text, act=not self.listener.followup)
 
     def _idle(self, followup):
         with self.lock:

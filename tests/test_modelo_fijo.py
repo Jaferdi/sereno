@@ -1,6 +1,7 @@
 """The local model is loaded on purpose, so LM Studio's Auto-Evict never swaps it out for the embedding model."""
 import os
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -14,7 +15,7 @@ class FakeStudio:
         self.instances, self.calls = list(instances), []
 
     def loaded(self, url):
-        return {"local": list(self.instances)} if self.instances else {}
+        return {name: [name] for name in self.instances}
 
     def post(self, url, body, timeout):
         what = url.rsplit("/", 1)[1]
@@ -22,18 +23,18 @@ class FakeStudio:
         if what == "unload":
             self.instances.remove(body["instance_id"])
             return {}
-        self.instances.append("local")
-        return {"instance_id": "local"}
+        self.instances.append(body["model"])
+        return {"instance_id": body["model"]}
 
     def ask(self, *a, **kw):
         self.calls.append("ask")
-        return {"acciones": [], "respuesta": "hola"}, {}
+        return "hola", {}
 
 
 class PinnedModelTest(unittest.TestCase):
     def studio(self, *instances):
         studio = FakeStudio(*instances)
-        for name, fake in (("loaded_models", studio.loaded), ("_post", studio.post), ("llm_json", studio.ask)):
+        for name, fake in (("loaded_models", studio.loaded), ("_post", studio.post), ("llm_text", studio.ask)):
             patch = mock.patch.object(cerebro, name, fake)
             patch.start()
             self.addCleanup(patch.stop)
@@ -63,6 +64,57 @@ class PinnedModelTest(unittest.TestCase):
         studio.calls.clear()
         self.order()
         self.assertEqual(studio.calls, ["unload", "load", "ask"])
+
+    def test_the_model_that_picks_the_examples_is_loaded_on_purpose_too(self):
+        # Loaded just in time it left after an hour without orders, and the next one waited 1.6 s for it.
+        studio = self.studio()
+        self.brain.examples = mock.Mock(embed=mock.Mock(model="vectores"))
+        self.order()
+        self.order()
+        self.assertEqual(studio.instances, ["local", "vectores"])
+        self.assertEqual(studio.calls, ["load", "load", "ask", "ask"])
+
+    def test_all_is_ready_before_the_first_order(self):
+        studio = self.studio("local")  # the copy of the panel that was running before
+        for _ in range(3):  # the watcher asks every half a minute
+            self.brain.get_ready(lambda: {})
+        self.assertEqual(studio.calls, ["unload", "load", "ask"])
+        studio.calls.clear()
+        self.order()
+        self.assertEqual(studio.calls, ["ask"])
+
+    def test_it_is_ready_again_after_a_game_and_after_somebody_unloads_it(self):
+        studio = self.studio()
+        self.brain.get_ready(lambda: {})
+        for take_out in (self.brain.free_gpu, studio.instances.clear):
+            take_out()
+            studio.calls.clear()
+            self.brain.get_ready(lambda: {})
+            self.assertEqual(studio.calls, ["load", "ask"])
+
+    def test_it_reads_its_instructions_when_the_wake_word_only_loaded_it(self):
+        studio = self.studio()
+        self.order()
+        studio.calls.clear()
+        for _ in range(2):
+            self.brain.get_ready(lambda: {})
+        self.assertEqual(studio.calls, ["ask"])
+
+    def test_nothing_is_loaded_when_a_game_begins_meanwhile(self):
+        studio = self.studio()
+        self.brain.use_local = lambda: False
+        self.brain.get_ready(lambda: {})
+        self.assertEqual(studio.calls, [])
+
+    def test_a_game_waits_for_a_load_under_way_to_take_it_out(self):
+        studio = self.studio()
+        freeing = threading.Thread(target=self.brain.free_gpu)
+        with self.brain.load_lock:
+            freeing.start()
+            freeing.join(0.05)
+            self.brain._pin()
+        freeing.join(2)
+        self.assertEqual(studio.instances, [])
 
     def test_a_failed_load_still_asks_the_model(self):
         studio = self.studio()

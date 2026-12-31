@@ -27,7 +27,7 @@ class LoginLimitTest(unittest.TestCase):
         self.addCleanup(self.restore_tokens)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), servidor.Handler)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
 
     def restore_tokens(self):
         with app.CONFIG_LOCK:

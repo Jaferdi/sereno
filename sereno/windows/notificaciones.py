@@ -21,6 +21,9 @@ MESSAGING = {"WhatsApp", "Telegram", "Discord", "Outlook", "Correo", "Instagram"
 NOISE = ("windows.defender", "windows.system", "microsoft.windows.", "powertoys", "gamingapp", "xbox", "windowsupdate",
          "securityhealth", "onedrive", "nvidia", "amd", "radeon", "screensketch", "snippingtool", "screenclip")
 UNREAD = re.compile(r"\s*(\d+)\s+mensajes?\s+no\s+le[ií]dos?\.?\s*$", re.I)
+# WhatsApp's notice before it has fetched anything (its own texts, in both languages): there may be no message at all,
+# and nobody to name.
+UNKNOWN = re.compile(r"(you may have new messages|es posible que tengas nuevos mensajes)\W*$", re.I)
 # Matched at the start of a word: a plain substring test made "TelegramDesktop" look like an AMD driver notice.
 NOISE_RE = re.compile(r"(?<![a-z])(%s)" % "|".join(re.escape(n) for n in NOISE))
 
@@ -96,11 +99,15 @@ def _ago(secs):
     return "hace %d hora%s" % (hours, "" if hours == 1 else "s")
 
 
+def _is_message(item):
+    return item["app"] in MESSAGING and not UNKNOWN.match(item["title"])
+
+
 def spoken_summary(items, now=None, limit=4):
     """Messages read out (who, where, when, what); other apps' notices only named, in one line."""
     now = now or time.time()
-    msgs = [n for n in items if n["app"] in MESSAGING]
-    others = [n for n in items if n["app"] not in MESSAGING]
+    msgs = [n for n in items if _is_message(n)]
+    others = [n for n in items if not _is_message(n)]
     parts = []
     if msgs:
         parts.append("Tienes un mensaje." if len(msgs) == 1 else "Tienes %d mensajes." % len(msgs))
@@ -127,7 +134,7 @@ def spoken_summary(items, now=None, limit=4):
 
 def heads_up(items):
     """Short spoken alert for new messages: who wrote and where, never the text (others may be in the room)."""
-    msgs = [n for n in items if n["app"] in MESSAGING]
+    msgs = [n for n in items if _is_message(n)]
     if not msgs:
         return None
     if len(msgs) == 1:

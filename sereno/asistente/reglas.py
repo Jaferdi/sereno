@@ -4,6 +4,9 @@ import difflib
 import re
 import unicodedata
 
+from sereno.asistente import nombres
+from sereno.windows import ventanas
+
 
 UNITS = {"cero": 0, "un": 1, "uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7,
          "ocho": 8, "nueve": 9, "diez": 10, "once": 11, "doce": 12, "trece": 13, "catorce": 14, "quince": 15,
@@ -52,10 +55,15 @@ def norm(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# "20 minutos", "2 horas y media".
+DURATION = r"(\d+)\s*(segundos?|seg|minutos?|min|horas?|h)\b(?: y (media|cuarto)\b)?"
+
+
 def numbers_to_digits(text):
     # Dictation usually writes digits, but "treinta y cinco" or "media hora" also happen.
-    text = re.sub(r"\bmedia hora\b", "30 minutos", text)
-    text = re.sub(r"\buna hora y media\b", "90 minutos", text)
+    for said, minutes in (("media hora", 30), ("tres cuartos de hora", 45), ("(?:un )?cuarto de hora", 15),
+                          ("(?:una )?hora y media", 90), ("(?:una )?hora y cuarto", 75)):
+        text = re.sub(r"\b%s\b" % said, "%d minutos" % minutes, text)
     words = text.split(" ")
     out, i = [], 0
     while i < len(words):
@@ -80,10 +88,10 @@ def seconds_in(text):
     """Seconds in a duration: "en 2 horas y media" or "en 1 hora y 20 minutos" add up all their parts (only the first
     number used to count, so they came out as 2 h and 1 h)."""
     total, found = 0, False
-    for m in re.finditer(r"(\d+)\s*(segundos?|seg|minutos?|min|horas?|h)\b( y media\b)?", text):
+    for m in re.finditer(DURATION, text):
         n, unit = int(m.group(1)), m.group(2)
         size = 3600 if unit.startswith("h") else 60 if unit.startswith("min") else 1
-        total += n * size + (size // 2 if m.group(3) else 0)
+        total += n * size + {"media": size // 2, "cuarto": size // 4}.get(m.group(3), 0)
         found = True
     return total if found else None
 
@@ -219,7 +227,7 @@ def percent_in(text):
 
 def relative(text):
     """"sube el volumen 20 puntos" / "baja un 10%" change it by that much; "sube el volumen al 50" sets it."""
-    return bool(re.search(r"\b(sube|baja|mas alto|mas bajo|mas fuerte|mas flojo)\b", text)) and \
+    return bool(re.search(r"\b((?:sube|baja)(?:me|le)?|mas alto|mas bajo|mas fuerte|mas flojo)\b", text)) and \
         not re.search(r"\b(al?|hasta(?: el)?)\s+\d", text)
 
 
@@ -273,12 +281,21 @@ def clean(raw):
     return re.sub(r"\s+(por favor|porfa|porfavor)$", "", text)
 
 
-# Whole sentences only: a keyword search would turn "se me bloquea el juego" into locking the PC.
+# Whole sentences only: a keyword search would turn "se me bloquea el juego" into locking the PC. The small model went
+# back a song for "baja la música", paused for "play" and turned the volume up for "silencia el ordenador".
 QUICK = re.compile(r"^(?:"
-                   r"(?:sube|baja)(?: un poco| un poquito)?(?: mas)? el volumen(?: un poco| un poquito)?(?: mas)?|"
-                   r"(?:pon el )?volumen al? \d{1,3}(?: por (?:ciento|100))?|"
-                   r"(?:pausa|para|quita) la musica|pausa|(?:pon|reanuda) la musica|"
-                   r"(?:siguiente|pasa la|salta la)(?: cancion)?|(?:la )?cancion anterior|"
+                   r"(?:sube|baja)(?:me|le)?(?: un poco| un poquito)?(?: mas)? (?:el|al|la|a la) (?:volumen|sonido|musica)"
+                   r"(?: un poco| un poquito)?(?: mas)?(?: (?:al?|un) \d{1,3}(?: por (?:ciento|100))?)?|"
+                   r"mas (?:alto|bajo|fuerte|flojo)|(?:pon el )?volumen al? \d{1,3}(?: por (?:ciento|100))?|"
+                   r"(?:quita|silencia) el sonido|silencia el (?:pc|ordenador)|quita el silencio|"
+                   r"(?:pon|activa|vuelve a poner) el sonido|"
+                   r"(?:pausa|para|quita) la musica|pausa|(?:pausa|para) la cancion|"
+                   r"(?:pon|reanuda|continua|sigue con) (?:la )?musica|(?:dale al )?play|reanuda|"
+                   r"(?:(?:la )?siguiente|(?:pasa|salta) la|salta esta)(?: cancion)?|"
+                   r"(?:(?:pasa|cambia) de|cambia la|(?:pon(?:me)? )?otra) cancion|"
+                   r"(?:(?:vuelve a |pon )?la )?cancion anterior|(?:(?:pon )?la )?anterior|"
+                   r"minimiza (?:todo|todas las ventanas)|(?:minimiza|maximiza) (?:esto|(?:la|esta) ventana)|"
+                   r"(?:ensena|muestra)(?:me)? el escritorio|"
                    r"(?:adelanta|pasa|salta|cambia)(?: el| este| de)? tema(?: de ahora)?|siguiente tema|"
                    r"(?:silencia|mutea|apaga|activa|enciende) el micro(?:fono)?|"
                    r"que hora es|que dia es(?: hoy)?|cancela el apagado|bloquea el (?:pc|ordenador)|"
@@ -350,9 +367,9 @@ APP_ORDER = re.compile(
     r"(?: (?:el )?(?:volumen|sonido|audio))?(?: (?:a|al|de|del))?(?: (?:el|la))? )?"
     r"(?P<target>.+?)(?: un poco| un poquito| un \d{1,3}(?: por (?:ciento|100))?| al \d{1,3}(?: por (?:ciento|100))?)?$")
 DEVICE_ORDER = re.compile(
-    r"^(?P<verb>(?:pasa|cambia|pon|ponlo|manda|devuelve)(?: (?:el )?(?:sonido|audio)| la salida)?(?: a| al| en| por)?|"
-    r"(?:quiero )?(?:oirlo|escucharlo) (?:en|por)|que (?:suene|se oiga) (?:en|por)|usa|salida(?: a| por)?|"
-    r"sonido (?:en|por))(?: (?:el|la|los|las))? (?P<target>.+)$")
+    r"^(?P<verb>(?:pasa|cambia|pon|manda|devuelve)(?:me|lo|melo)?(?: (?:el )?(?:sonido|audio)| la salida)?"
+    r"(?: a| al| en| por)?|(?:quiero )?(?:oirlo|escucharlo) (?:en|por)|que (?:suene|se oiga) (?:en|por)|usa|"
+    r"salida(?: a| por)?|sonido (?:a|en|por))(?: (?:el|la|los|las))? (?P<target>.+)$")
 DEVICE_WORDS = {"headset": ("cascos", "auriculares", "headset"), "monitor": ("tele", "television", "tv", "monitor"),
                 "speaker": ("altavoces", "altavoz", "bafles"), "pad": ("mando", "dualsense")}
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "vivaldi.exe", "opera.exe", "brave.exe"}
@@ -399,13 +416,51 @@ def audio_order(text, ctx):
         kind = next((k for k, words in DEVICE_WORDS.items() if target in words), None)
         named = any(target in norm(d["label"]).split() for d in devices)
         # "pon la tele" may mean watching it: a bare "pon" only switches to something you listen on.
-        if (kind or named) and not (m["verb"] == "pon" and kind == "monitor"):
+        if (kind or named) and not (m["verb"] in ("pon", "ponme") and kind == "monitor"):
             dev = match_device(target, devices)
             if dev:
                 return {"do": "device", "id": dev["id"], "say": "Sonido por %s." % dev["label"]}
     m = APP_ORDER.match(text)
     app = match_app(m["target"], ctx) if m else None
     return app_order(app, text) if app else None
+
+
+WINDOW_VERBS = {"cierr": "cerrar", "cerra": "cerrar", "minim": "minimizar", "maxim": "maximizar"}
+OPEN_ORDER = re.compile(
+    r"^(?:(?:me|puedes|podrias|quiero|que|vamos a) )*"
+    r"(?:(?P<window>cierra|cerrar|minimiza|minimizar|maximiza|maximizar)|abre(?:me)?|abres|abras|abrir(?:me)?|lanza(?:me)?|"
+    r"lanzar|inicia|iniciar|arranca|arrancar|ejecuta|ejecutar|(?:juega|jugar) al?) (?:(?:el|la|los|las) )?(?P<target>.+)$")
+
+
+def open_installed(said, ctx, least=0.0):
+    """The intent that opens the game or program that `said` names, whoever installed it, else None."""
+    games = ctx.get("games", [])
+    name = nombres.find(said, [g["name"] for g in games] + list(ctx.get("programs", ())), least=least)
+    # Steam's games are in the Start menu too, some without the colon of their name.
+    game = next((g for g in games if name and norm(g["name"]) == norm(name)), None)
+    if game:
+        return {"do": "game", "appid": game["appid"], "say": "Lanzando %s." % game["name"]}
+    return {"do": "files", "op": "abrir_programa", "nombre": name} if name else None
+
+
+def open_order(text, ctx):
+    """Opening (or closing) one thing this PC surely has, else None. The model only repeated its name back."""
+    m = OPEN_ORDER.match(text)
+    if not m:
+        return None
+    target = m["target"]
+    site = target in ventanas.SITES
+    intent = open_installed(target, ctx, least=1.0 if site else nombres.SURE)
+    if m["window"]:
+        # "Todo" is every window, not Microsoft To Do.
+        known = (intent or site) and target != "todo"
+        return {"do": "window", "action": WINDOW_VERBS[m["window"][:5]], "name": target} if known else None
+    if intent and intent["do"] == "game":
+        return intent
+    if intent or site:
+        return dict(intent or {"do": "web", "site": target}, quiet=True)
+    button = next((a["id"] for a in ctx.get("actions", []) if target in APP_WORDS.get(a["id"], ())), None)
+    return {"do": "action", "id": button, "say": None} if button else None
 
 
 def quick(raw, ctx):
@@ -419,6 +474,9 @@ def quick(raw, ctx):
     audio = audio_order(text, ctx)
     if audio:
         return audio
+    opening = open_order(text, ctx)
+    if opening:
+        return opening
     if not QUICK.match(text):
         return None
     intent = interpret(raw, ctx)
@@ -426,7 +484,8 @@ def quick(raw, ctx):
 
 
 def interpret(raw, ctx):
-    """ctx: games [{appid, name}], apps [{app, name}] (audio sessions), devices [{id, name}], actions [{id, label}]."""
+    """ctx: games [{appid, name}], apps [{app, name}] (audio sessions), devices [{id, name}], actions [{id, label}],
+    programs (names)."""
     original = raw.strip()
     text = clean(raw)
     if not text:
@@ -474,7 +533,7 @@ def interpret(raw, ctx):
         secs = seconds_in(text) or clock_seconds(text, datetime.datetime.now())
         if not secs:
             return {"say": "¿Cuánto lo aplazo? Por ejemplo: aplaza la pizza 10 minutos."}
-        what = re.sub(r"(en|dentro de|de)?\s*\d+\s*(segundos?|seg|minutos?|min|horas?|h)\b( y media\b)?", "", rest)
+        what = re.sub(r"(?:en|dentro de|de)?\s*" + DURATION, "", rest)
         what = re.sub(r"\ba la una\b", "a la 1", what)
         what = re.sub(CLOCK, "", what)
         what = re.sub(PERIOD + r"|\b(?:pasado )?manana\b", "", what)
@@ -494,7 +553,7 @@ def interpret(raw, ctx):
         secs = seconds_in(text) or clock_seconds(text, datetime.datetime.now())
         if not secs:
             return {"say": "¿Dentro de cuánto? Por ejemplo: recuérdame en 10 minutos sacar la pizza."}
-        what = re.sub(r"(en|dentro de|de)?\s*\d+\s*(segundos?|seg|minutos?|min|horas?|h)\b( y media\b)?", "", m.group(2))
+        what = re.sub(r"(?:en|dentro de|de)?\s*" + DURATION, "", m.group(2))
         what = re.sub(r"\ba la una\b", "a la 1", what)
         what = re.sub(CLOCK, "", what)
         what = re.sub(PERIOD + r"|\b(?:pasado )?manana\b|\by\b(?=\s*$)", "", what).strip()
@@ -584,33 +643,34 @@ def interpret(raw, ctx):
             if intent:
                 return intent
 
-    if re.search(r"\b(volumen|sube|baja|mas alto|mas bajo|mas fuerte|mas flojo)\b", text) and \
+    if re.search(r"\b(volumen|(?:sube|baja)(?:me|le)?|mas alto|mas bajo|mas fuerte|mas flojo)\b", text) and \
             not re.search(r"\b(abre|busca)\b", text):
         pct = percent_in(text)
         if pct is not None and not relative(text):
             return {"do": "volume", "level": pct, "say": "Volumen al %d%%." % pct}
         step = pct if pct is not None else 10
-        if re.search(r"\b(baja|mas bajo|mas flojo)\b", text):
+        if re.search(r"\b(baja(?:me|le)?|mas bajo|mas flojo)\b", text):
             return {"do": "volume", "delta": -step, "say": "Bajo el volumen."}
         return {"do": "volume", "delta": step, "say": "Subo el volumen."}
 
     # Unmute first: "quita el silencio" contains "silencio" and used to mute.
-    if re.search(r"\b(quita el silencio|desmutea|desilencia|activa el sonido)\b", text):
+    if re.search(r"\b(quita el silencio|desmutea|desilencia|(?:activa|vuelve a poner) el sonido)\b|^pon el sonido$", text):
         return {"do": "mute", "on": False, "say": "Sonido activado."}
     if re.search(r"\b(silencia|mutea|silencio|calla|quita el sonido)\b", text):
         return {"do": "mute", "on": True, "say": "Silenciado."}
 
-    if re.search(r"\b(siguiente|pasa(la)?|salta(la)?|adelanta|otra cancion|la proxima)\b", text):
+    if re.search(r"\b(siguiente|pasa(la)?|salta(la)?|adelanta|otra cancion|cambia (?:de|la) cancion|la proxima)\b", text):
         return {"do": "action", "id": "next", "say": ""}
     if re.search(r"\b(anterior|atras|la de antes|repite)\b", text):
         return {"do": "action", "id": "prev", "say": ""}
     # QUICK lets "para/pausa/quita la música" and "reanuda/pon la música" skip the model: they must land here, not
     # fall through to APP_WORDS ("musica" -> open Spotify).
-    if re.search(r"^(pausa|pausar|para|parar|stop|(?:para|pausa|quita) la musica)$", text) or \
+    if re.search(r"^(pausa|pausar|para|parar|stop|(?:para|pausa|quita) la musica|para la cancion)$", text) or \
             re.search(r"\b(?:pausa|pausar) (?:la |esta )?(?:musica|cancion|reproduccion)\b", text) or \
             re.search(r"\b(?:pausa|pausar)(?: esto| un momento| por favor| spotify)?$", text):
         return {"do": "media", "play": False, "say": ""}
-    if re.search(r"^(play|reproduce|reproducir|continua|sigue|dale|reanuda|(?:pon|reanuda) (la )?musica|pon algo)$", text):
+    if re.search(r"^((?:dale al )?play|reproduce|reproducir|continua|sigue|dale|reanuda|"
+                 r"(?:pon|reanuda|continua|sigue con) (la )?musica|pon algo)$", text):
         return {"do": "media", "play": True, "say": ""}
 
     m = re.match(r"^(?:busca|buscar|googlea)\s+(?:en\s+)?youtube\s+(.+)$", text) or \
@@ -622,12 +682,14 @@ def interpret(raw, ctx):
         return {"do": "search", "where": "google", "query": m.group(1), "say": "Buscando %s." % m.group(1)}
 
     if re.search(r"\b(minimiza|minimizar|esconde)\b.*\b(todo|todas|ventanas)\b", text) or \
-            re.search(r"\b(ensename|muestrame|ver) el escritorio\b", text):
+            re.search(r"\b((?:ensena|muestra)(?:me)?|ver) el escritorio\b", text):
         return {"do": "window", "action": "minimizar_todo"}
+    m = re.match(r"^(minimiza|maximiza) (?:esto|(?:la|esta) ventana)$", text)
+    if m:
+        return {"do": "window", "action": WINDOW_VERBS[m.group(1)[:5]]}
     m = re.match(r"^(cierra|cerrar|minimiza|minimizar|maximiza|maximizar)\s+(?:el |la |los |las )?(.+)$", text)
     if m and m.group(2) not in ("sesion", "todo"):
-        verb = {"cierr": "cerrar", "cerra": "cerrar", "minim": "minimizar", "maxim": "maximizar"}[m.group(1)[:5]]
-        return {"do": "window", "action": verb, "name": m.group(2)}
+        return {"do": "window", "action": WINDOW_VERBS[m.group(1)[:5]], "name": m.group(2)}
     m = re.match(r"^(?:abre|abreme|entra en|ve a)\s+(?:la (?:web|pagina) de\s+)?(netflix|twitch|mi correo|el correo|"
                  r"gmail|outlook|whatsapp|prime video|disney plus|instagram|twitter|reddit|chatgpt|"
                  r"\S+(?: punto | )(?:com|es|net|org|tv))$", text)
@@ -661,6 +723,9 @@ def interpret(raw, ctx):
         action = best_match(target, ctx.get("actions", []), key=lambda a: a["label"], threshold=loose)
         if action:
             return {"do": "action", "id": action["id"], "say": None}
+        program = nombres.find(target, ctx.get("programs", ())) if target != text else None
+        if program:
+            return {"do": "files", "op": "abrir_programa", "nombre": program}
         if wants_game:
             return {"say": "No encuentro %s entre tus juegos de Steam." % target}
 

@@ -51,13 +51,17 @@ class AudioRapidoTest(unittest.TestCase):
                 ("que suene por los altavoces", "mic"),
                 ("devuelve el sonido a los altavoces", "mic"),
                 ("cambia el audio al hyperx", "hp"),
+                ("pasame el sonido a los cascos", "hp"),
+                ("ponme los cascos", "hp"),
+                ("ponmelo en los cascos", "hp"),
+                ("sonido a los altavoces", "mic"),
                 ("pon el sonido en la tele", "tv")):
             with self.subTest(phrase):
                 self.assertEqual(decided(phrase), {"do": "device", "id": device})
 
     def test_other_orders_stay_with_the_model(self):
         for phrase in ("se me bloquea el juego", "baja la persiana", "baja la musica", "pon la pantalla completa",
-                       "pon la tele", "pon discord", "sube discord y baja spotify", "usa el modo noche",
+                       "pon la tele", "ponme la tele", "pon discord", "sube discord y baja spotify", "usa el modo noche",
                        "baja el juego de la estanteria", "cambia de cancion en la tele"):
             with self.subTest(phrase):
                 intent = decided(phrase)
