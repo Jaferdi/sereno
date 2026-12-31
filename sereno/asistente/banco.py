@@ -13,7 +13,7 @@ import statistics
 import time
 
 from sereno import config, rutas
-from sereno.asistente import cerebro, ejemplos, laboratorio, llm, reglas
+from sereno.asistente import cerebro, ejemplos, laboratorio, latencias, llm, reglas
 
 BANK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "banco.json")
 # The log lines of cerebro._think that mean "this one is for Claude"; a failing local model must not look like one.
@@ -89,8 +89,9 @@ def report(rows):
     out += ["  FALLO %s «%s» [%s]: %s" % (r["caso"], r["frase"], r["camino"], r["motivo"][:120])
             for r in rows if not r["ok"]]
     good = sum(r["ok"] for r in rows)
-    out.append("Total: %d/%d (%.0f %%), mediana %.2f s" % (
-        good, len(rows), 100.0 * good / len(rows), statistics.median(r["segundos"] for r in rows)))
+    seconds = [r["segundos"] for r in rows]
+    out.append("Total: %d/%d (%.0f %%), mediana %.2f s, p95 %.2f s" % (
+        good, len(rows), 100.0 * good / len(rows), statistics.median(seconds), latencias.p95(seconds)))
     return "\n".join(out)
 
 

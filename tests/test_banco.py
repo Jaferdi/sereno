@@ -60,6 +60,11 @@ class BancoTest(unittest.TestCase):
         self.assertFalse(one(brain, "pausa_musica")["ok"])
         self.assertTrue(one(brain, "pausa_musica", do=["search"])["ok"])
 
+    def test_report_ends_with_hits_median_and_p95(self):
+        rows = [{"caso": "charla", "frase": "f", "camino": "local", "ok": s > 1, "motivo": "", "segundos": s}
+                for s in range(1, 21)]
+        self.assertEqual(banco.report(rows).splitlines()[-1], "Total: 19/20 (95 %), mediana 10.50 s, p95 19.00 s")
+
     def test_collect_takes_decision_failures_and_failed_orders_once(self):
         data = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, data)
