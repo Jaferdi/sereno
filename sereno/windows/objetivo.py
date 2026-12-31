@@ -46,13 +46,20 @@ def find_window(name):
 def to_tab(name):
     """Goes to the tab where a site is already open behind others. False when no browser window has one."""
     from sereno.windows import ventanas
-    for hwnd, _, process in ventanas.list_windows():
+    for hwnd, title, process in ventanas.list_windows():
         if process.lower().split(".")[0] not in BROWSERS:
             continue
-        window = uia.UIABackend(hwnd, None)
+        if ventanas.in_title(name, title):
+            ventanas.bring_front(hwnd)
+            return True
+        if uia.user32.IsIconic(hwnd):
+            continue  # it shows no tabs, and restoring each one to look would flash them all
+        window = uia.UIABackend(hwnd, None, background=True)
         tab = next((e for e in window.read()[1] if e["role"] == "pestaña" and ventanas.in_title(name, e["name"])), None)
         try:
             if tab:
+                window.background = False
+                window.front()
                 window.act(tab, {"accion": "pulsar"}, more=True)
                 return True
         except (pantalla.Stale, RuntimeError):

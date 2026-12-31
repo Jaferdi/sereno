@@ -537,6 +537,7 @@ class ServerTest(unittest.TestCase):
         for tab, opened in (("(3) Discord | Amigos", []), ("Cómo usar Discord - YouTube", ["https://discord.com/app"])):
             with self.subTest(tab=tab):
                 window = FakeWindow([el("pestaña", "Teruel - Wikipedia"), el("pestaña", tab)])
+                window.front = lambda: True
                 found, started = iter([None, None, 42]), []
                 with mock.patch.object(objetivo, "find_window", side_effect=lambda name: next(found)), \
                         mock.patch.object(archivos, "programs", return_value={}), \
@@ -639,6 +640,48 @@ class Pressable(Control):
         way = next(way for way, name in uia.PRESSES.items() if name == which)
         if way in self.actions:
             return mock.Mock(CurrentDefaultAction="Hacer doble clic", **{way: lambda: self.used.append(way)})
+
+
+class OpenTabTest(unittest.TestCase):
+    """"Abre Discord" with its tab already open. To look for it, every browser window was brought to the front, one after
+    another, minimized ones too."""
+
+    def go(self, windows, minimized=()):
+        """windows: {title: its tabs}. Returns whether it went to one, what came to the front and what was pressed."""
+        titles, front, pressed = list(windows), [], []
+        listed = [(n, title, "vivaldi.exe") for n, title in enumerate(titles)]
+
+        class Backend:
+            def __init__(self, hwnd, type_text, background=False):
+                self.hwnd, self.background = hwnd, background
+                if not background:
+                    self.front()
+
+            def front(self):
+                front.append(titles[self.hwnd])
+
+            def read(self):
+                return titles[self.hwnd], [el("pestaña", tab) for tab in windows[titles[self.hwnd]]]
+
+            def act(self, element, step, more=False):
+                pressed.append((element["name"], self.background))
+        with mock.patch.object(uia, "UIABackend", Backend), \
+                mock.patch.object(uia, "user32", mock.Mock(IsIconic=lambda hwnd: titles[hwnd] in minimized)), \
+                mock.patch.object(ventanas, "list_windows", return_value=listed), \
+                mock.patch.object(ventanas, "bring_front", lambda hwnd: front.append(titles[hwnd])):
+            return objetivo.to_tab("discord"), front, pressed
+
+    def test_looking_for_it_brings_nothing_to_the_front(self):
+        windows = {"Marca - Vivaldi": ["Marca", "Gatos"], "Correo - Vivaldi": ["Correo"], "Tiempo - Vivaldi": ["Tiempo"]}
+        self.assertEqual(self.go(windows, minimized=["Correo - Vivaldi"]), (False, [], []))
+
+    def test_only_the_window_that_has_it_comes_to_the_front(self):
+        windows = {"Marca - Vivaldi": ["Marca"], "Correo - Vivaldi": ["Correo", "Discord | Amigos"]}
+        self.assertEqual(self.go(windows), (True, ["Correo - Vivaldi"], [("Discord | Amigos", False)]))
+
+    def test_a_minimized_window_is_known_by_the_tab_in_its_title(self):
+        windows = {"Marca - Vivaldi": ["Marca"], "Discord | Amigos - Vivaldi": []}
+        self.assertEqual(self.go(windows, minimized=windows), (True, ["Discord | Amigos - Vivaldi"], []))
 
 
 class RealWindowTest(unittest.TestCase):
