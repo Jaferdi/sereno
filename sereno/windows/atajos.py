@@ -22,7 +22,7 @@ SEARCH = re.compile(r"^(?:busca|search|find)\w* .*\b(?:chats?|conversa\w+)\b|^qu
 # What a chat's row says after its name: when it was last used and the last message in WhatsApp; what it is, in Discord.
 AFTER_NAME = re.compile(r" (?:\d{1,2}:\d\d|ayer|lunes|martes|miercoles|jueves|viernes|sabado|domingo"
                         r"|\d{1,2}/\d{1,2}/\d{2,4})\b| \((?:mensaje|direct|group)\b|, (?:usuario|user),")
-GROUP = re.compile(r"^(?:el |la )?(?:grupo|chat)(?: del?(?: la| los| las)?)? (?=.)")
+GROUP = re.compile(r"^(?:el |la )?(?:(grupo)|chat)(?: del?(?: la| los| las)?)? (?=.)")
 
 VERB = re.compile(r"^(?:(?:ve(?:te)?|ir|entrar?|abr(?:e|ir)|pulsar?|da(?:le|r)?|ha(?:z|cer) clic|pinchar?|tocar?|seleccionar?"
                   r"|elige)\b *)?(?:(?:a|al|en|sobre|hasta)\b *)?")
@@ -58,25 +58,31 @@ def _plain(name):
 
 
 def _bare(name):
-    """"el grupo de pádel", "Grupo Pádel" and "Pádel" are the same chat."""
-    return GROUP.sub("", _plain(name))
+    """"el grupo de pádel" and "Grupo Pádel" are the same chat. "Pádel" may not be: "el grupo de Marta" is not Marta."""
+    return GROUP.sub(lambda m: "grupo " if m[1] else "", _plain(name))
 
 
 class Chat:
     def __init__(self, to, text=None):
         self.to, self.text, self.chat = to, text, _bare(to)
-        self.waited = self.opened = self.searched = self.pressed = self.sent = False
+        self.waited = self.opened = self.searched = self.pressed = self.written = self.sent = False
 
     def __call__(self, elements, changed):
         box = self._box(elements)
         if self.sent:
-            return _plan(say="Enviado a %s." % self.to) if box and not box.get("value") else None
+            return _plan(say="Enviado a %s." % self.to) if self._gone(elements) else None
+        if self.written:
+            if not self._typed(elements):
+                return None  # typed into thin air: the Enter would send nothing, or what was there before
+            self.sent = True
+            return _plan(("tecla", None, "enter"), until=self._gone)
+        if box and len(self._chats(elements).get(self.chat, ())) > 1:
+            return None  # the one open is "Paco 💙", and there is a "Paco" too
         if box and not self.text:
             return _plan(say="Ya tienes delante el chat de %s." % self.to)
         if box:
-            self.sent = True
-            return _plan(("escribir", box, self.text), ("tecla", None, "enter"),
-                         until=lambda now: self._box(now) and not self._box(now).get("value"))
+            self.written = True
+            return _plan(("escribir", box, self.text), until=self._typed)
         if self.pressed:
             return None  # another chat opened
         row = self._row(elements)
@@ -107,6 +113,15 @@ class Chat:
                 return e
         return None
 
+    def _typed(self, elements):
+        """The message is in the field, by its words: an emoji can be a picture there, and an empty field is not empty (a
+        line break in WhatsApp's editor, its hint in Discord's)."""
+        box, words = self._box(elements), _plain(self.text)
+        return bool(box and words) and _plain(box.get("value")) == words
+
+    def _gone(self, elements):
+        return self._box(elements) and not self._typed(elements)
+
     def _search(self, elements):
         found = [e for e in elements if e["role"] in pantalla.TYPABLE + ("botón",) and SEARCH.match(norm(e["name"]))]
         return next((e for e in found if e["role"] in pantalla.TYPABLE), found[0] if found else None)
@@ -116,14 +131,16 @@ class Chat:
         return self._box(elements) or self.chat in self._chats(elements)
 
     def _chats(self, elements):
+        """{name: a row of each chat that goes by it}: "Paco" and "Paco 💙" are two."""
         chats = {}
         for e in elements:
-            name = norm(e["name"])
-            who = _bare(AFTER_NAME.split(name)[0])
-            # Discord's list of chats stays behind what its search finds.
-            if e["role"] in ("celda", "elemento", "enlace") and (who not in chats or ", usuario," in name):
-                chats[who] = e
-        return chats
+            if e["role"] in ("celda", "elemento", "enlace"):
+                name = norm(e["name"])
+                who = AFTER_NAME.split(name)[0]
+                chats.setdefault(_bare(who), {}).setdefault(name if ", usuario," in name else who, e)
+        # Discord's list of chats stays behind what its search finds.
+        return {name: [e for who, e in rows.items() if ", usuario," in who] or list(rows.values())
+                for name, rows in chats.items()}
 
     def _row(self, elements):
         """The chat, by its whole name or, once searched for, by the start of the only one that has it."""
@@ -133,7 +150,8 @@ class Chat:
         if len(found) != 1:
             return None
         self.chat = found[0]
-        return chats[self.chat]
+        rows = chats[self.chat]
+        return rows[0] if len(rows) == 1 else None
 
 
 class Go:

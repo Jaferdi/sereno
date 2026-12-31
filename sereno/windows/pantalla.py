@@ -235,8 +235,8 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS,
         login_ok=False, report=None, known=None):
     """decide(system, schema, prompt) -> {"falta", "pasos", "frase"}; backend: read() -> (title, elements),
     act(element, step, more) -> title of the window the step opened, if any; background (no stealing the window).
-    known(elements, changed) -> the same as decide, without a model, or None from when it is up to the model (atajos.py);
-    its "hasta" is what the last step waits for: act() gets it as `more`.
+    known(elements, changed) -> the same as decide, without a model, or None from when it is up to the model
+    (atajos.py), as it is once a step fails; its "hasta" is what the last step waits for: act() gets it as `more`.
     approved: a step the user said yes to, run first. site: the domain the run keeps to; login_ok: the user already
     signed in. Returns {"say"}, or {"say", "pending"} to wait for a yes: pending holds the step (None to just carry
     on), the history, site and login_ok, which is what run() needs to carry on after the yes. report(kind, text,
@@ -315,6 +315,7 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS,
             if refused:
                 history.append(dict(_step(step), text="%s: rechazado, %s" % (text, refused)))
                 report("refused", "%s: %s" % (text, refused))
+                known = None
                 break
             if stop():
                 return end("stopped", {"say": "Parado."})
@@ -331,10 +332,12 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS,
             except Stale:
                 history.append(dict(_step(step), text="%s: la ventana cambió antes de tocarlo" % text))
                 report("failed", history[-1]["text"])
+                known = None
                 break
             except Exception as exc:  # RuntimeError, and COM errors from a control that went away mid-step
                 history.append(dict(_step(step), text="%s: %s" % (text, exc or "no ha funcionado")))
                 report("failed", history[-1]["text"])
+                known = None
                 break
             if opened:
                 text += " (se abrió otra ventana: «%s»)" % opened

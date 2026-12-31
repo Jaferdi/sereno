@@ -53,11 +53,12 @@ def nobody(system, schema, prompt):
 
 
 class Chats(FakeWindow):
-    """WhatsApp as UI Automation shows it: each chat three times, and a field that says who the message is for."""
+    """WhatsApp as UI Automation shows it: each chat three times, and a field that says who the message is for, with the
+    line break its editor leaves in an empty one."""
 
-    def __init__(self, *names, seen=9, open=None, deaf=False, wrong=None):
+    def __init__(self, *names, seen=9, open=None, deaf=False, lost=False, wrong=None):
         super().__init__([])
-        self.names, self.visible, self.open, self.deaf, self.wrong = names, seen, open, deaf, wrong
+        self.names, self.visible, self.open, self.deaf, self.lost, self.wrong = names, seen, open, deaf, lost, wrong
         self.search, self.text, self.sent, self.waits = "", "", [], []
 
     def read(self):
@@ -66,7 +67,7 @@ class Chats(FakeWindow):
                                                                              self.names[:self.visible])
                 for more in (" ¿Quedamos?", " ¿Quedamos?", "")]
         chat = [el("botón", "Videollamada"), el("campo", "Escribir un mensaje para %s" % self.open,
-                                                value=self.text)] if self.open else []
+                                                value=self.text or "\n")] if self.open else []
         bar = [el("botón", n) for n in ("Chats", "Llamadas", "Estados", "Canales", "Comunidades", "Menú", "Nuevo chat")]
         return "WhatsApp", bar + [
                             el("campo", "Buscar un chat o iniciar uno nuevo", value=self.search)] + rows + chat
@@ -79,6 +80,8 @@ class Chats(FakeWindow):
 
     def change(self, element, step, more):
         super().act(element, step, more)
+        if step["accion"] == "esperar":
+            return
         if step["accion"] == "tecla":
             if not self.deaf:
                 self.sent.append((self.open, self.text))
@@ -87,7 +90,7 @@ class Chats(FakeWindow):
             self.open = self.wrong or element["name"].split(" 12:3")[0]
         elif element["name"].startswith("Buscar"):
             self.search = step["texto"]
-        else:
+        elif not self.lost:
             self.text = step["texto"]
 
 
@@ -113,7 +116,8 @@ class Discord(FakeWindow):
                 el("elemento", "%s, usuario, %s_92" % (n, n.lower())) for n in self.names
                 if self.search and pantalla.norm(self.search) in pantalla.norm(n)]
         if self.open:
-            page += [el("campo", "Enviar mensaje a @%s" % self.open, value=self.text)]
+            hint = "Enviar mensaje a @%s" % self.open
+            page += [el("campo", hint, value=self.text or hint + "\n\ufeff\n")]
         return "Discord", bar + page
 
     def act(self, element, step, more=False):
@@ -194,10 +198,51 @@ class MessageTest(unittest.TestCase):
         window = Chats("Paco", deaf=True)
         self.assertEqual(self.run_goal(window, decide=planner(plan(frase="No se envía."))), "No se envía.")
 
+    def test_a_message_that_could_not_be_written_is_not_given_for_sent(self):
+        # The field was empty, as after sending it: "Enviado a Paco", with nothing written.
+        for why in (RuntimeError("no he podido poner el cursor en ese campo"), pantalla.Stale()):
+            with self.subTest(why=repr(why)):
+                window, model = Chats("Paco", open="Paco"), planner(plan(frase="No se ha enviado."))
+                window.fail = {"Escribir un mensaje para Paco": why}
+                self.assertEqual(self.run_goal(window, decide=model), "No se ha enviado.")
+                self.assertEqual(window.sent, [])
+
+    def test_only_what_is_seen_in_the_field_is_sent(self):
+        # With the user's hand on the mouse, WhatsApp's keyboard may be elsewhere: the Enter sent nothing, or a draft.
+        for draft in ("", "Un borrador"):
+            with self.subTest(draft=draft):
+                window, model = Chats("Paco", open="Paco", lost=True), planner(plan(frase="No se ha escrito."))
+                window.text = draft
+                self.assertEqual(self.run_goal(window, decide=model), "No se ha escrito.")
+                self.assertEqual(window.sent, [])
+
+    def test_a_person_and_a_group_are_not_the_same_chat(self):
+        for open in (None, "Grupo Paco"):
+            with self.subTest(open=open):
+                window = Chats("Grupo Paco", "Paco", open=open)
+                self.assertEqual(self.run_goal(window), "Enviado a Paco.")
+                self.assertEqual(window.sent, [("Paco", "Ya he salido")])
+        for open in (None, "Marta"):
+            with self.subTest(open=open):
+                window, model = Chats("Marta", open=open), planner(plan(frase="No veo ese grupo."))
+                self.assertEqual(self.run_goal(window, "manda a el grupo de Marta: Hola", model), "No veo ese grupo.")
+                self.assertEqual((window.sent, window.text, window.open), ([], "", open))
+
+    def test_two_chats_that_sound_the_same_are_left_to_the_model(self):
+        for open in (None, "Paco 💙"):
+            with self.subTest(open=open):
+                window = Chats("Paco", "Paco 💙", "Paco Fontanero", open=open)
+                self.assertEqual(self.run_goal(window, decide=planner(plan(frase="¿Qué Paco?"))), "¿Qué Paco?")
+                self.assertEqual((window.sent, window.text, window.open), ([], "", open))
+        # Discord's search tells them apart by their user name.
+        rows = [el("elemento", name) for name in ("Paco", "Paco, usuario, paco_92", "Paco, usuario, paquito")]
+        self.assertIsNone(atajos.Chat("Paco")._row(rows))
+        self.assertIs(atajos.Chat("Paco")._row(rows[:2]), rows[1])
+
     def test_each_step_waits_only_for_what_comes_next(self):
         window = Chats("Mamá", "Laura", seen=1)
         self.run_goal(window, "manda a Laura: Hola")
-        self.assertEqual(window.waits, [("escribir", False, True), ("pulsar", False, True), ("tecla", False, True)])
+        self.assertEqual(window.waits, [(step, False, True) for step in ("escribir", "pulsar", "escribir", "tecla")])
         # With only part of the name, there may be more results on the way.
         window = Chats("Mamá", "Laura García", seen=1)
         self.run_goal(window, "manda a Laura: Hola")
@@ -226,6 +271,13 @@ class GoTest(unittest.TestCase):
         window = self.pages(Sistema=["Pantalla", "Sonido"], Sonido=["Volumen"])
         self.assertEqual(self.run_goal(window, "ve a Sistema y después entra en Sonido"), "Listo.")
         self.assertEqual([d[1] for d in window.done], ["Sistema", "Sonido"])
+
+    def test_a_step_that_fails_is_not_given_for_done(self):
+        page = [el("botón", "Bluetooth"), el("campo", "Dirección y búsqueda")]
+        for goal, what in (("ve a Bluetooth", "Bluetooth"), ("vuelve atrás", None)):
+            with self.subTest(goal):
+                window = FakeWindow(page, fail={what: RuntimeError("ahí encima está «Aviso»")})
+                self.assertEqual(self.run_goal(window, goal, planner(plan(frase="No he podido."))), "No he podido.")
 
     def test_the_next_place_is_waited_for_only_if_it_was_not_there(self):
         window, waits = self.pages(Sistema=["Pantalla"], Pantalla=["Brillo"]), []
