@@ -24,10 +24,23 @@ class LabFindingsTest(unittest.TestCase):
                 ("podrías avisarme en una hora que tengo reunión", {"hora": "18:13", "segundos": None}, 3600),
                 ("recuérdame en una hora y veinte minutos llamar", {"segundos": 3600}, 4800),
                 ("avísame a las siete de la reunión de una hora", {"hora": "19:00", "segundos": None}, None),
+                ("avísame en una hora de que no llegue tarde", {"hora": "18:13", "segundos": None}, 3600),
+                ("recuérdame a las seis que en dos horas empieza el cine", {"hora": "18:00", "segundos": None}, None),
+                ("recuérdame a la una que en dos horas empieza el cine", {"hora": "13:00", "segundos": None}, None),
+                ("recuérdame esta noche que en una hora empieza el cine", {"hora": "21:00", "segundos": None}, None),
+                ("apaga el equipo en media hora y recuérdame a las ocho cenar", {"hora": "20:00", "segundos": None}, None),
                 ("avísame en diez minutos y en veinte", {"segundos": 600}, 600)):
             with self.subTest(order):
                 fixed = herramientas.fix_order([dict({"herramienta": "recordatorio", "texto": "x"}, **wrong)], order)[0]
                 self.assertEqual((fixed["segundos"], fixed.get("hora")), (right, wrong.get("hora") if not right else None))
+
+    def test_the_time_said_for_a_reminder_does_not_reach_the_others(self):
+        pizza = {"herramienta": "recordatorio", "segundos": 600, "hora": None, "texto": "sacar la pizza"}
+        for order, hour in (("recuérdame en diez minutos sacar la pizza y a las ocho llamar a mamá", "20:00"),
+                            ("recuérdame en diez minutos sacar la pizza y mañana llamar a mamá", "09:00")):
+            with self.subTest(order):
+                actions = [pizza, dict(pizza, segundos=None, hora=hour, texto="llamar a mamá")]
+                self.assertEqual(herramientas.fix_order(actions, order), actions)
 
     def test_writing_in_a_program_is_still_writing(self):
         # It came back with "hola qué tal" as what to achieve in the notepad, which is nothing to do.

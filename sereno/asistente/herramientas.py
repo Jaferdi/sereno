@@ -275,9 +275,12 @@ def fix_order(actions, order):
         bare = {int(n) for n in re.findall(r"\ben (\d+)\b", text)}
         actions = [dict(a, segundos=a["segundos"] * 60)
                    if a.get("herramienta") == "recordatorio" and a.get("segundos") in bare else a for a in actions]
-    # "en tres cuartos de hora" came back as 15 minutes or 45 seconds, and "en una hora" as the clock's 18:13.
+    # "en tres cuartos de hora" came back as 15 minutes or 45 seconds, and "en una hora" as the clock's 18:13. Only when
+    # that is all the order says about time: in "recuérdame a las 6 que en 2 horas empieza", it is not for the reminder.
     delays = re.findall(r"\b(?:en|dentro de) (\d+ [^\W\d]+(?: y (?:media|cuarto|\d+ [^\W\d]+))?)", text)
-    if len(delays) == 1 and reglas.seconds_in(delays[0]):
+    moment = re.search(r"\ba las? (?:\d|una\b)|\b(?:manana|mediodia|medianoche|(?:esta|la) (?:tarde|noche))\b", text)
+    reminders = sum(a.get("herramienta") == "recordatorio" for a in actions)
+    if len(delays) == reminders == 1 and not moment and reglas.seconds_in(delays[0]):
         actions = [dict(a, segundos=reglas.seconds_in(delays[0]), hora=None)
                    if a.get("herramienta") == "recordatorio" else a for a in actions]
     # "escribe hola en el bloc de notas" came back with "hola" as what to achieve there, which is nothing to do.
