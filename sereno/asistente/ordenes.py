@@ -5,7 +5,7 @@ from sereno import acciones, app, traza
 from sereno.acciones import confirmar, en_pantalla
 from sereno.asistente import cerebro, frases, reglas
 from sereno.servicios import juegos
-from sereno.windows import audio, objetivo, ventanas
+from sereno.windows import archivos, audio, objetivo, ventanas
 
 
 def assistant_context():
@@ -16,6 +16,7 @@ def assistant_context():
         ctx["apps"] = audio.audio_apps()
         ctx["devices"] = audio.output_devices()
         ctx["reading"] = ventanas.front_is_reading()
+        ctx["programs"] = archivos.programs()
     except Exception:
         pass
     return ctx
@@ -53,6 +54,8 @@ def ask(text, token="", alts=(), on_sentence=None, source="panel"):
         if own:
             traza.TRACE.finish("", ok=False, times={"cerebro_y_accion": time.time() - started})
         raise
+    finally:
+        acciones.forget_ahead()
     if own:
         traza.TRACE.finish(result.get("reply", ""), ok=result.get("ok") is not False,
                            confirm=bool(result.get("confirm")), times={"cerebro_y_accion": time.time() - started})
@@ -89,7 +92,8 @@ def _ask(text, token, alts, on_sentence):
         result = acciones.run(intent)
         if app.BRAIN:
             app.BRAIN.note(text[:500], result.get("reply", ""))
-        return result
+        # What opens is seen: a chime and no words, as when the model opens it.
+        return dict(result, reply="", quiet=True) if intent.get("quiet") else result
     if app.BRAIN and app.CONFIG.get("claude", True):
         result = app.BRAIN.ask(text[:500], ctx, situation(), [a[:300] for a in alts[:3]], on_sentence=on_sentence)
         if result:
@@ -104,6 +108,37 @@ def _ask(text, token, alts, on_sentence):
         traza.TRACE.add("note", "Espera tu sí")
         return {"reply": intent["confirm"], "confirm": confirmar.park(intent)}
     return acciones.run(intent)
+
+
+def _harmless(intent, text):
+    """Whether it can be done before knowing that the order ends there: nothing lost and nothing slow to take back. A
+    program, only by its whole name: "ábreme el editor… de vídeo", cut there, is the Registry Editor. A site, only if
+    what may follow is done in it: "abre YouTube… y pon gatos" would leave two tabs. Not the window in front either:
+    "minimiza la ventana… de Discord"."""
+    do = intent["do"]
+    if do == "files":
+        return intent["op"] == "abrir_programa" and reglas.norm(intent["nombre"]) in reglas.norm(text)
+    if do == "window":
+        return intent["action"] == "minimizar_todo" or intent["action"] != "cerrar" and bool(intent.get("name"))
+    return do in ("volume", "mute", "app", "media", "device") or \
+        do == "action" and intent["id"] in ("next", "prev") or do == "web" and intent["site"] in ventanas.CHATS
+
+
+def think_ahead(text, act=False):
+    """What the voice has heard, while the pause that closes the order is still waited out. If the rules leave it to the
+    model, the model starts now. act: the order is for Jarvis for sure; what the rules know and does no harm is done now,
+    0.3 s sooner, and if there was more to say only the rest is left (acciones.run_ahead)."""
+    text = text[:500]
+    if frases.ONLY_YES.match(text) or frases.ONLY_NO.match(text):
+        return
+    ctx = assistant_context()
+    intent = reglas.quick(text, ctx)
+    if not intent:
+        app.BRAIN.think_ahead(text, ctx, situation())
+    elif act and _harmless(intent, text):
+        field, now = {"volume": ("level", "volume"), "mute": ("on", "muted")}.get(intent["do"], (None, None))
+        before = app.STATS.audio.get(now) if now else None
+        acciones.run_ahead(intent, undo=None if before is None else {"do": intent["do"], field: before})
 
 
 def is_move(text):

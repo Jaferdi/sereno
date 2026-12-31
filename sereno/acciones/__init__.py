@@ -14,9 +14,13 @@ A handler is registered with @action("do", ...) and returns:
 the one place that decides what cannot be done without asking: acciones/confirmar.py parks those.
 """
 
+import threading
+import time
+
 from sereno import traza
 
 _REGISTRY = {}
+_ahead, _ahead_lock = [], threading.RLock()  # what run_ahead() has done: (intent, result, until when, what undoes it)
 
 
 def action(*names, confirm=False):
@@ -30,10 +34,48 @@ def action(*names, confirm=False):
     return register
 
 
+def _what(intent):
+    """The intent without what is only told of it: the rules and the model word the same thing differently."""
+    return {k: v for k, v in intent.items() if k not in ("say", "quiet") and v is not None}
+
+
+def run_ahead(intent, undo=None):
+    """Runs the intent in the pause that should end the order. When run() gets it, alone or with whatever was said after
+    the pause, it is already done. undo: the intent that puts things back if the order was for something else after all
+    ("baja el volumen… de Spotify")."""
+    with _ahead_lock:
+        _ahead[:] = [d for d in _ahead if time.monotonic() < d[2]]
+        if any(d[0] == _what(intent) for d in _ahead):
+            return
+        try:
+            _ahead.append((_what(intent), run(intent), time.monotonic() + 15, undo))
+        except Exception:
+            pass  # it is not done: run() will try it again, and there is someone to tell
+
+
+def _undo_ahead(entries):
+    for entry in entries:
+        _ahead.remove(entry)
+        if entry[3] and time.monotonic() < entry[2]:
+            run(entry[3])
+
+
+def forget_ahead():
+    """The order is over: the same thing asked for again is another one."""
+    with _ahead_lock:
+        _undo_ahead(list(_ahead))
+
+
 def run(intent):
     """Runs the intent and returns {"reply", "ok", ...}. An unknown "do" only says the intent's "say"."""
     fn, _ = _REGISTRY.get(intent.get("do"), (None, None))
     traza.TRACE.add("action", traza.args_text(intent))
+    with _ahead_lock:  # it may still be at it
+        done = next((d for d in _ahead if d[0] == _what(intent) and time.monotonic() < d[2]), None)
+        if done:
+            _ahead.remove(done)
+            return done[1]
+        _undo_ahead([d for d in _ahead if d[0]["do"] == intent.get("do")])
     try:
         out = fn(intent) if fn else None
     except Exception as exc:

@@ -70,7 +70,7 @@ class TraceActionsTest(unittest.TestCase):
     def test_open_web_hands_the_order_to_the_watcher(self):
         oid = self.t.start("abre kick", "panel")
         thread = mock.Mock()
-        with mock.patch.object(archivos, "start_menu_programs", return_value=[]), \
+        with mock.patch.object(archivos, "programs", return_value={}), \
                 mock.patch.object(web.os, "startfile"), mock.patch.object(web.threading, "Thread", thread):
             web.open_web({"do": "web", "site": "kick.com/imantado"})
         self.assertEqual(thread.call_args.kwargs["kwargs"], {"order": oid})
@@ -142,7 +142,7 @@ class TraceActionsTest(unittest.TestCase):
     def test_a_missing_window_is_an_error_of_the_order(self):
         self.t.start("haz algo", "panel")
         with mock.patch.object(objetivo, "find_window", return_value=None), \
-                mock.patch.object(archivos, "open_program"), mock.patch.object(en_pantalla.time, "sleep"):
+                mock.patch.object(archivos, "programs", return_value={}), mock.patch.object(en_pantalla.time, "sleep"):
             out = acciones.run({"do": "screen", "goal": "algo", "name": "foo"})
             self.assertIn("foo", out["reply"])
             acciones.run({"do": "screen", "goal": "algo", "name": None})

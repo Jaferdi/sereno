@@ -29,7 +29,7 @@ class Window:
         return "Kick", [{"role": "campo", "name": "Barra de direcciones", "value": "https://kick.com/imantado"},
                         {"role": "botón", "name": "Seguir"}, {"role": "botón", "name": "Comprar entradas"}]
 
-    def act(self, element, step):
+    def act(self, element, step, more=False):
         pass
 
 

@@ -61,6 +61,9 @@ class ClockTest(unittest.TestCase):
     def test_compound_durations(self):
         self.assertEqual(reglas.seconds_in(said("en dos horas y media")), 9000)
         self.assertEqual(reglas.seconds_in(said("en una hora y 20 minutos")), 4800)
+        for order, minutes in (("en tres cuartos de hora", 45), ("en un cuarto de hora", 15), ("en hora y media", 90),
+                               ("en una hora y cuarto", 75), ("en dos horas y cuarto", 135)):
+            self.assertEqual(reglas.seconds_in(said(order)), minutes * 60, order)
 
     def test_model_time_keeps_the_period_and_day_of_the_order(self):
         args = {"herramienta": "recordatorio", "texto": "llamar al banco", "hora": "09:00"}
@@ -197,7 +200,7 @@ class ScreenAgentTest(unittest.TestCase):
         def read(self):
             return "Ventana", [dict(e) for e in self.elements]
 
-        def act(self, element, step):
+        def act(self, element, step, more=False):
             self.done.append(step)
 
     def plans(self, *plans):
@@ -216,7 +219,7 @@ class ScreenAgentTest(unittest.TestCase):
         win = self.Window([{"role": "botón", "name": "Cinco"}, {"role": "texto", "name": "0"}])
         step = {"accion": "pulsar", "control": "Cinco", "texto": None}
 
-        def act(element, step_):
+        def act(element, step_, more):
             win.done.append(step_)
             win.elements[1] = {"role": "texto", "name": "5" * len(win.done)}
         win.act = act

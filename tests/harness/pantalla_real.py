@@ -10,7 +10,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from sereno.asistente import cerebro  # noqa: E402
+from sereno.asistente import cerebro, llm  # noqa: E402
 from sereno.windows import pantalla  # noqa: E402
 from sereno.windows import uia  # noqa: E402
 from sereno.windows import objetivo  # noqa: E402
@@ -19,7 +19,8 @@ from sereno.windows.teclado import type_text  # noqa: E402
 model, app, goals = sys.argv[1], sys.argv[2], sys.argv[3:]
 brain = cerebro.Brain("claude-haiku-5-5", None, None, None, print, "./data/claude-cwd", local_model="qwen3.5:9b")
 if model == "qwen":
-    brain.decide = lambda s, sc, p: brain._call_local(s, sc, p)["structured_output"]
+    brain.decide = lambda s, sc, p: llm.llm_json(brain.llm, brain.local_model, [
+        {"role": "system", "content": s}, {"role": "user", "content": p}], sc, 0, 400, 20)[0]
 
 
 def decide(system, schema, prompt):

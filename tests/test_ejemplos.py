@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -51,12 +52,10 @@ class ExamplesTest(unittest.TestCase):
         self.assertEqual(got[0], "cúbreme que voy")
         self.assertEqual(len(got), 3)
 
-    def test_output_has_every_field_of_the_tool_like_the_schema(self):
+    def test_output_is_written_as_the_model_has_to_write_it(self):
         block = ejemplos.Examples(fake_embed, self.path, k=1).block("volumen al treinta")
         line = block.splitlines()[block.splitlines().index("Orden: volumen al treinta") + 1]
-        self.assertEqual(json.loads(line), {"acciones": [{"herramienta": "volumen_general", "nivel": 30,
-                                                          "cambio": None, "silenciar": None}], "respuesta": ""})
-        self.assertTrue(line.startswith('{"acciones": [{"herramienta": "volumen_general", "nivel": 30'))
+        self.assertEqual(line, "volumen_general(nivel=30)")
 
     def test_no_model_means_no_block_and_no_retry_for_a_while(self):
         calls = []
@@ -70,6 +69,21 @@ class ExamplesTest(unittest.TestCase):
         self.assertIsNone(ex.block("baja el volumen"))
         self.assertEqual(len(calls), 1)
 
+    def test_the_first_order_finds_the_examples_ready(self):
+        # Their vectors were asked for with the first order waiting: 1.4 s for it, 0.8 s for the ones after.
+        asked = []
+        examples = ejemplos.Examples(lambda texts, query=False: asked.append(len(texts)) or fake_embed(texts), self.path)
+        brain = cerebro.Brain("m", lambda i: "", lambda i: None, lambda: "", lambda *_: None, ".", local_model="q",
+                              examples=examples)
+        brain._pin = lambda: None
+        brain.warm()
+        for _ in range(100):
+            if examples.vectors is not None:
+                break
+            time.sleep(0.01)
+        self.assertIsNotNone(examples.block("sube el volumen"))
+        self.assertEqual(asked, [len(POOL), 1])
+
     def test_not_ready_skips_the_model(self):
         def embed(texts, query=False):
             raise AssertionError("no debía llamarse")
@@ -78,7 +92,7 @@ class ExamplesTest(unittest.TestCase):
 
     def test_shipped_pool_is_valid_for_the_local_schema(self):
         pool = ejemplos.load(ejemplos.POOL)
-        fields = {t: [f if isinstance(f, str) else f[0] for f in fs] for t, fs in herramientas.TOOL_FIELDS.items()}
+        fields = {t: herramientas.fields_of(t) for t in herramientas.FIXED_TOOLS + ["consultar_internet"]}
         for e in pool:
             for a in e["acciones"]:
                 self.assertIn(a["herramienta"], fields, e["frase"])

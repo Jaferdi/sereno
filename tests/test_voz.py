@@ -1,7 +1,10 @@
+import json
 import os
+import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -14,6 +17,7 @@ from sereno.asistente import ordenes  # noqa: E402
 from sereno.voz import puente  # noqa: E402
 from sereno.windows import archivos  # noqa: E402
 from sereno.windows import audio  # noqa: E402
+from sereno.windows import ventanas  # noqa: E402
 
 
 class SentencesTest(unittest.TestCase):
@@ -161,9 +165,10 @@ class AppOrWebTest(unittest.TestCase):
     """Asked to open something, the panel uses whichever side the PC has: the installed app, else the website."""
 
     def run_intent(self, intent, programs):
-        from unittest import mock
         opened = []
-        with mock.patch.object(archivos, "start_menu_programs", return_value=programs), \
+        programs = {name: "shell:AppsFolder\\" + app for name, app in programs.items()}
+        with mock.patch.object(archivos, "programs", return_value=programs), \
+                mock.patch.object(ventanas, "list_windows", return_value=[]), \
                 mock.patch.object(os, "startfile", side_effect=opened.append):
             reply = acciones.run(intent)["reply"]
         return reply, opened
@@ -179,6 +184,27 @@ class AppOrWebTest(unittest.TestCase):
         self.assertEqual(opened, ["shell:AppsFolder\\5319275A.WhatsApp!App"])
         _, opened = self.run_intent({"do": "web", "site": "marca.com"}, {"WhatsApp": "5319275A.WhatsApp!App"})
         self.assertEqual(opened, ["https://marca.com"])
+
+    def test_a_program_that_is_gone_is_not_opened_nor_mistaken_for_another(self):
+        # Uninstalled, Discord left its shortcut behind: opening it, Windows asked whether to delete it and the order
+        # hung until someone answered; without it in the list, the closest name was RSCode.
+        listed = json.dumps([dict(item, From="AppsFolder") for item in (
+            {"Name": "Discord", "AppID": "Discord", "Target": r"C:\nada\Discord.exe"},
+            {"Name": "RSCode", "AppID": "RSCode", "Target": sys.executable},
+            {"Name": "Portal", "AppID": "Portal", "Target": "steam://rungameid/400"},
+            {"Name": "WhatsApp", "AppID": "W!App", "Target": None})]).encode()
+        opened = []
+        with mock.patch.dict(archivos._APPS, {"at": 0.0, "list": {}}), \
+                mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=listed)), \
+                mock.patch.object(archivos, "_uninstall_list", return_value=[]), \
+                mock.patch.object(ventanas, "list_windows", return_value=[]), \
+                mock.patch.object(os, "startfile", side_effect=opened.append):
+            self.assertEqual(sorted(archivos.programs()), ["Portal", "RSCode", "WhatsApp"])
+            for intent in ({"do": "files", "op": "abrir_programa", "nombre": "Discord"},
+                           {"do": "web", "site": "Discord"}):
+                reply = acciones.run(intent)["reply"]
+                self.assertEqual((reply, opened.pop()), (reply, "https://discord.com/app"))
+        self.assertEqual(opened, [])
 
     def test_a_site_opens_in_the_browser_without_its_app(self):
         _, opened = self.run_intent({"do": "web", "site": "WhatsApp"}, {})
@@ -230,6 +256,12 @@ class FollowupTest(unittest.TestCase):
 
     def test_a_confirmation_waits_for_the_answer(self):
         self.assertEqual(len(self.reply({"reply": "Voy a apagar el PC. Dime sí para hacerlo.", "confirm": "t"})), 1)
+
+    def test_an_order_is_only_done_in_its_pause_when_he_was_called(self):
+        with mock.patch.object(ordenes, "think_ahead") as ahead, mock.patch.object(app, "BRAIN", mock.Mock()):
+            for self.voice.listener.followup in (False, True):
+                self.voice._early("sube el volumen")
+        self.assertEqual([call.kwargs["act"] for call in ahead.call_args_list], [True, False])
 
     def test_talking_over_him_does_not_cut_by_default(self):
         self.voice.headset, self.voice.speak_until = True, time.time() + 5

@@ -1,13 +1,17 @@
 """Files and programs for Jarvis. Everything is confined to the user's own folders, because the orders come from a
 voice transcription that can be wrong: nothing is overwritten and deleting only moves to the Recycle Bin."""
 import ctypes
+import glob
 import json
 import os
 import re
 import subprocess
+import threading
 import time
 import unicodedata
 from ctypes import wintypes
+
+from sereno import rutas
 
 
 KNOWN = {
@@ -190,22 +194,89 @@ def find(nombre, limit=5, max_dirs=4000):
 
 
 _APPS = {"at": 0.0, "list": {}}
+_APPS_LOCK = threading.Lock()
+# The Start menu has the Store apps too, which have no shortcut file; the desktop, what never asked for a place in it.
+_LIST_APPS = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $s=New-Object -ComObject Shell.Application; "
+              "$(foreach ($d in 'AppsFolder','Desktop','Common Desktop') { "
+              "foreach ($i in $s.NameSpace('shell:' + $d).Items()) { @{From=$d; Name=$i.Name; AppID=$i.Path; "
+              "Target=$i.ExtendedProperty('System.Link.TargetParsingPath')} } }) | ConvertTo-Json -Compress")
 
 
-def start_menu_programs():
-    """{name: AppID} for everything in the Start menu, Store apps included (they have no shortcut file)."""
-    if time.time() - _APPS["at"] < 600 and _APPS["list"]:
-        return _APPS["list"]
-    out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                          "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
-                         capture_output=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+def _uninstall_list():
+    """The programs Windows can uninstall, each as {value: data} of its registry key."""
+    import winreg
+    found = []
+    for root, view in ((winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY),
+                       (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY), (winreg.HKEY_CURRENT_USER, 0)):
+        try:
+            with winreg.OpenKey(root, r"Software\Microsoft\Windows\CurrentVersion\Uninstall", 0,
+                                winreg.KEY_READ | view) as key:
+                for i in range(winreg.QueryInfoKey(key)[0]):
+                    with winreg.OpenKey(key, winreg.EnumKey(key, i), 0, winreg.KEY_READ | view) as sub:
+                        found.append(dict(winreg.EnumValue(sub, j)[:2] for j in range(winreg.QueryInfoKey(sub)[1])))
+        except OSError:
+            pass
+    return found
+
+
+def _same_file(path):
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _without_shortcut(targets):
+    """{name: exe} of the installed programs that have no shortcut to any of `targets`: GTA V left none."""
+    found = {}
+    for entry in _uninstall_list():
+        name, icon = entry.get("DisplayName"), re.sub(r",\s*-?\d+$", "", str(entry.get("DisplayIcon") or "")).strip(' "')
+        if not name or entry.get("SystemComponent") or entry.get("ParentKeyName") or not icon.lower().endswith(".exe") \
+                or re.search(r"(?i)\\package cache\\|\\installer\\|unins|setup|install|redist|update|crash", icon) \
+                or _same_file(icon) in targets or not os.path.exists(icon):
+            continue
+        # Rockstar's games close at once unless its own "PlayGTAV.exe" starts them.
+        starter = glob.glob(os.path.join(glob.escape(os.path.dirname(icon)), "Play*.exe"))
+        found[name] = starter[0] if starter else icon
+    return found
+
+
+def _installed():
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", _LIST_APPS], capture_output=True, timeout=20,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     items = json.loads(out.stdout.decode("utf-8", "replace") or "[]")
-    if isinstance(items, dict):
-        items = [items]
-    apps = {i["Name"]: i["AppID"] for i in items if i.get("Name") and i.get("AppID")
-            and not re.search(r"(?i)uninstall|desinstal|readme|léame", i["Name"])}
-    _APPS.update(at=time.time(), list=apps)
+    apps, targets = {}, set()
+    for i in [items] if isinstance(items, dict) else items:
+        name, app, target = i.get("Name"), i.get("AppID"), i.get("Target") or ""
+        if not name or not app or re.search(r"(?i)\buninstall|\bdesinstal|readme|léame", name):
+            continue
+        if i.get("From") != "AppsFolder":
+            name, kind = re.sub(r"(?i)\.(exe|lnk|url)$", "", name), os.path.splitext(app)[1].lower()
+            if kind not in (".exe", ".lnk", ".url") or os.path.dirname(_same_file(target)) == _same_file(rutas.ROOT):
+                continue
+        # The shortcut of a program that is gone: Windows answers it with a dialog that blocks the order. Other
+        # targets are addresses ("steam://...") or folders of the system, with no file to look for.
+        if re.match(r"[A-Za-z]:\\", target):
+            if not os.path.exists(target):
+                continue
+            targets.add(_same_file(target))
+        apps.setdefault(name, "shell:AppsFolder\\" + app if i.get("From") == "AppsFolder" else app)
+    for name, exe in _without_shortcut(targets).items():
+        apps.setdefault(name, exe)
     return apps
+
+
+def _refresh():
+    with _APPS_LOCK:
+        if not _APPS["list"] or time.time() - _APPS["at"] > 30:
+            _APPS.update(list=_installed(), at=time.time())
+
+
+def programs(fresh=False):
+    """{name: what os.startfile opens} for everything installed. Reading it takes 0.7 s: an old list is served as it
+    is while another is read behind. fresh: wait for one of the last 30 s."""
+    if fresh or not _APPS["list"]:
+        _refresh()
+    elif time.time() - _APPS["at"] > 600:
+        threading.Thread(target=_refresh, daemon=True).start()
+    return _APPS["list"]
 
 
 def app_named(spoken, programs):
@@ -223,16 +294,19 @@ def app_named(spoken, programs):
     return next((name for name in programs if wanted and key(name) == wanted), None)
 
 
-def open_program(nombre, best_match):
-    programs = start_menu_programs()
-    name = best_match(nombre or "", list(programs), threshold=0.6)
-    if not name:
-        raise ValueError("No encuentro ningún programa llamado %s." % nombre)
-    os.startfile("shell:AppsFolder\\" + programs[name])
-    return "Abriendo %s." % name
+def open_program(nombre, match):
+    """match(name said, names) -> the name of the program, or None (asistente/nombres.find)."""
+    # Read again before giving up: it may have been installed a moment ago.
+    for fresh in (False, True):
+        known = programs(fresh)
+        name = match(nombre, known)
+        if name:
+            os.startfile(known[name])
+            return "Abriendo %s." % name.rstrip(".")
+    raise ValueError("No encuentro ningún programa llamado %s." % nombre)
 
 
-def run(op, intent, best_match):
+def run(op, intent, match):
     if op == "crear_carpeta":
         return create_folder(intent.get("ruta"))
     if op == "crear_archivo":
@@ -248,5 +322,5 @@ def run(op, intent, best_match):
     if op == "buscar_archivo":
         return find(intent.get("nombre"))
     if op == "abrir_programa":
-        return open_program(intent.get("nombre"), best_match)
+        return open_program(intent.get("nombre"), match)
     raise ValueError("Operación desconocida: %s" % op)

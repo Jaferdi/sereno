@@ -1,5 +1,5 @@
-"""The tools the model may call: the instructions, the JSON schema (Claude's and the smaller local one), the fixes
-for what the model gets wrong, and turning each tool call into an intent for acciones/."""
+"""The tools the model may call: the instructions (Claude's and the local model's), the JSON schema, the fixes for what
+the model gets wrong, and turning each tool call into an intent for acciones/."""
 import datetime
 import re
 
@@ -15,7 +15,7 @@ Eres un asistente completo, no solo un mando del PC: contesta cualquier pregunta
 
 El texto te llega de un reconocedor de voz y puede traer palabras mal transcritas: deduce lo que quiso decir por el contexto (por ejemplo "qué horas" es "qué hora es"). Si de verdad no se entiende, pregunta en pocas palabras y no hagas ninguna acción.
 
-Para actuar sobre el PC pon las acciones en "acciones" (pueden ser varias, se ejecutan en orden). En cada acción rellena solo los campos que usa esa herramienta y deja el resto a null. No digas que has hecho algo si no lo pones en "acciones". Para preguntas que no tienen que ver con el PC contesta sin acciones. La hora y la fecha están en el contexto del PC.
+%s Para preguntas que no tienen que ver con el PC contesta sin acciones. La hora y la fecha están en el contexto del PC.
 
 Herramientas:
 - volumen_general: volumen del PC. Usa uno solo de: nivel (0-100), cambio (puntos, negativo para bajar: 10 si dice "sube" y -10 si dice "baja" sin cantidad), silenciar (true/false).
@@ -54,8 +54,10 @@ Herramientas:
 - papelera: ruta; manda a la papelera (queda pendiente de confirmar).
 - buscar_archivo: nombre (o parte) de un archivo o carpeta; el panel lee dónde está.
 - abrir_programa: nombre de un programa instalado (Photoshop, OBS, Word, la calculadora...). Para juegos usa lanzar_juego.
+- lanzar_juego: juego = el nombre del juego tal como lo dice ("el LoL", "el Rocket"); abre cualquiera que tenga instalado, sea de Steam o no.
 - abrir_web: abre una web en el navegador. consulta = su dirección si la sabes ("netflix.com", "mail.google.com" para "mi correo" si no sabes cuál usa) o el nombre del sitio. Úsalo para webs y servicios online (Netflix, Twitch, el correo, una tienda...) salvo que diga que es un programa. Si pide algo concreto dentro de la web (un canal, un perfil, una búsqueda) y sabes su dirección, ponla entera ("kick.com/imantado", "twitch.tv/ibai", "youtube.com/results?search_query=lofi"): se abre directa, sin en_pantalla, que va paso a paso y tarda mucho más.
-- en_pantalla: maneja la ventana de un programa pulsando sus botones, pestañas y menús o escribiendo en sus campos, para lo que ninguna otra herramienta hace ("en Spotify activa el aleatorio", "en Configuración ve a Bluetooth", "dale a aceptar"). texto = lo que hay que conseguir, con sus palabras; nombre = el programa donde hacerlo si lo dice, también Configuración o el Explorador ("en Configuración ve a Bluetooth": texto "ve a Bluetooth", nombre "Configuración"); null si no lo dice: se usa la ventana que tiene delante (la dice el contexto, "ventana delante"). También para escribir o mandar un mensaje a alguien o buscar a una persona en WhatsApp, Discord, Telegram... (nunca buscar, que es para Google): texto = el nombre del contacto tal cual lo dice y el mensaje ya redactado, en una frase: "manda a Laura: ¿Qué vas a hacer hoy?" (si pide el contenido, como "pregúntale qué va a hacer hoy", redáctalo tú); se envía sin preguntar. Si pide abrir un programa y hacer algo en él ("entra en WhatsApp y escríbele a Laura"), usa primero abrir_programa y después en_pantalla con ese nombre. Para hacer algo dentro de una web (reservar o comprar entradas, mirar horarios o precios en la web de un cine o una tienda, rellenar un formulario): primero abrir_web con esa web y después en_pantalla con nombre "navegador" y texto = lo que hay que conseguir con todos los datos que dio ("reserva 4 entradas para Dune 3 hoy a las 19:15 en Ocine Serrallo"); no uses buscar para eso. El pago lo hace siempre el usuario. Deja "respuesta" vacía: el panel dice el resultado.
+- mensaje: manda un mensaje a una persona o a un grupo por WhatsApp, Discord, Telegram... destinatario = a quién, tal cual lo dice ("mi madre", "el grupo de clase"); texto = lo que le va a llegar, redactado como si lo escribiera el usuario ("dile que llego tarde" es "Llego tarde", "que le espero" es "Te espero", "pregúntale si viene" es "¿Vienes?"); nombre = la aplicación, null si no la dice. Abre él la aplicación y envía sin preguntar: no uses antes abrir_programa. Si solo pide abrir su chat o buscar a esa persona en la aplicación, texto null. Los correos no: para eso está enviar_correo. Deja "respuesta" vacía: el panel dice el resultado.
+- en_pantalla: maneja la ventana de un programa pulsando sus botones, pestañas y menús o escribiendo en sus campos, para lo que ninguna otra herramienta hace ("en Spotify activa el aleatorio", "en Configuración ve a Bluetooth", "dale a aceptar"). texto = lo que hay que conseguir, con sus palabras; nombre = el programa donde hacerlo si lo dice, también Configuración o el Explorador ("en Configuración ve a Bluetooth": texto "ve a Bluetooth", nombre "Configuración"); null si no lo dice: se usa la ventana que tiene delante (la dice el contexto, "ventana delante"). Si pide abrir un programa y hacer algo en él ("entra en Spotify y activa el aleatorio"), usa primero abrir_programa y después en_pantalla con ese nombre. Para hacer algo dentro de una web (reservar o comprar entradas, mirar horarios o precios en la web de un cine o una tienda, rellenar un formulario): primero abrir_web con esa web y después en_pantalla con nombre "navegador" y texto = lo que hay que conseguir con todos los datos que dio ("reserva 4 entradas para Dune 3 hoy a las 19:15 en Ocine Serrallo"); no uses buscar para eso. El pago lo hace siempre el usuario. Deja "respuesta" vacía: el panel dice el resultado.
 - ventana: accion = minimizar_todo (también "enséñame el escritorio") | restaurar_todo | cerrar | minimizar | maximizar | enfocar ("ponme Discord delante"), nombre = el programa (Chrome, Discord, Spotify...; null con minimizar_todo y restaurar_todo). Cerrar es como pulsar la X: el programa puede pedir guardar.
 - recordar: texto = el dato en una frase corta en tercera persona ("Su ciudad es Valencia", "Prefiere la música baja por la noche"), tipo = identidad | preferencia | hecho | proyecto | procedimiento. Úsalo solo cuando te pida que recuerdes algo o te cuente un dato nuevo sobre él que siga siendo verdad mañana; nunca para contestar una pregunta ni para repetir algo que ya sabes. Si contradice algo de "Lo que sabes del usuario", primero usa olvidar con el dato viejo.
 - olvidar: texto = lo que hay que olvidar, con sus palabras clave.
@@ -63,13 +65,18 @@ Herramientas:
 %s
 Rutas: empiezan siempre por una de estas carpetas del usuario y usan "/": Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos. Por ejemplo "Escritorio/Proyectos/Notas". No puedes tocar nada fuera de ellas; si te lo piden, dilo. Para listar_carpeta y buscar_archivo deja "respuesta" vacía: el panel dice el resultado.
 Apagar, reiniciar, suspender o programar un apagado nunca se ejecutan directamente: quedan pendientes y el usuario los confirma. Dile que lo confirme diciendo "sí" o con el botón del panel."""
+JSON_ANSWER = (
+    'Para actuar sobre el PC pon las acciones en "acciones" (pueden ser varias, se ejecutan en orden). En cada acción '
+    'rellena solo los campos que usa esa herramienta y deja el resto a null. No digas que has hecho algo si no lo pones en '
+    '"acciones".')
 
 
 FILE_TOOLS = ["crear_carpeta", "crear_archivo", "abrir_ruta", "listar_carpeta", "mover", "papelera", "buscar_archivo",
-              "abrir_programa"]
+              "abrir_programa", "lanzar_juego"]
 FIXED_TOOLS = ["volumen_general", "musica", "poner_musica", "poner_video", "microfono", "recordatorio", "cancelar_recordatorios", "escribir_texto",
                "buscar", "estado_pc", "apagar_en", "confirmar_pendiente", "buenas_noches", "recordar",
-               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias", "crear_evento", "discord", "en_pantalla",
+               "olvidar", "abrir_web", "ventana", "modo_privado", "notificaciones", "correo", "tiempo", "buenos_dias", "crear_evento", "discord", "mensaje",
+               "en_pantalla",
                "rutina", "listar_rutinas", "cancelar_rutinas", "gestionar_rutina", "responder_correo", "enviar_correo",
                "historial", "cancelar_recordatorio", "aplazar_recordatorio"] + FILE_TOOLS
 DISCORD_ACTIONS = ["microfono", "ensordecer"]
@@ -77,7 +84,8 @@ WINDOW_ACTIONS = ["minimizar_todo", "restaurar_todo", "cerrar", "minimizar", "ma
 MEMORY_KINDS = ["identidad", "preferencia", "hecho", "proyecto", "procedimiento"]
 # Tools whose output carries information the user asked for, so it is spoken even when Claude wrote a reply.
 SPOKEN_TOOLS = {"estado_pc", "listar_carpeta", "buscar_archivo", "poner_musica", "poner_video", "notificaciones",
-                "correo", "tiempo", "buenos_dias", "crear_evento", "en_pantalla", "listar_rutinas", "historial"}
+                "correo", "tiempo", "buenos_dias", "crear_evento", "mensaje", "en_pantalla", "listar_rutinas",
+                "historial"}
 # Tools whose result is seen on screen: done without a word unless something fails or waits for a yes.
 QUIET_TOOLS = {"abrir_web", "buscar", "abrir_programa", "abrir_ruta"}
 
@@ -93,7 +101,6 @@ def _choices(ctx):
     return {
         "dispositivo": unique(d["label"] for d in ctx.get("devices", []) if d.get("label")),
         "app": unique(a["name"] for a in ctx.get("apps", []) if a.get("name")),
-        "juego": unique(g["name"] for g in ctx.get("games", []) if g.get("name")),
         "id": unique(a["id"] for a in ctx.get("actions", []) if a.get("id")),
     }
 
@@ -102,8 +109,7 @@ def build_schema(ctx):
     """Output schema for this request; enums come from what the PC has right now so Claude can only pick real things."""
     choices = _choices(ctx)
     tools = list(FIXED_TOOLS)
-    for field, tool in (("dispositivo", "salida_audio"), ("app", "volumen_app"), ("juego", "lanzar_juego"),
-                        ("id", "boton_panel")):
+    for field, tool in (("dispositivo", "salida_audio"), ("app", "volumen_app"), ("id", "boton_panel")):
         if choices[field]:
             tools.append(tool)
     props = {
@@ -122,6 +128,7 @@ def build_schema(ctx):
         "ruta": _null_or({"type": "string"}),
         "destino": _null_or({"type": "string"}),
         "nombre": _null_or({"type": "string"}),
+        "juego": _null_or({"type": "string"}),
         "destinatario": _null_or({"type": "string"}),
         "asunto": _null_or({"type": "string"}),
         "dias": _null_or({"type": "string"}),
@@ -135,41 +142,43 @@ def build_schema(ctx):
     for field, values in choices.items():
         if values:
             props[field] = _null_or({"type": "string", "enum": values})
-    action = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+    # Only the tool: with every field required, half of Claude's answer was nulls (0.1 to 0.7 s more per order).
+    action = {"type": "object", "properties": props, "required": ["herramienta"], "additionalProperties": False}
     return {"type": "object", "properties": {"acciones": {"type": "array", "items": action},
                                              "respuesta": {"type": "string"}},
             "required": ["acciones", "respuesta"], "additionalProperties": False}
 
 
-LOCAL_EXTRA = ("- consultar_internet: no tienes internet. Si la pregunta necesita información actual (noticias, "
-               "resultados, precios, horarios, estrenos; el tiempo no, para eso está tiempo) usa solo esta herramienta "
-               "y deja \"respuesta\" vacía; otro asistente con internet contestará.")
+# Sums too: it answers them at once and wrong.
+LOCAL_EXTRA = ("- consultar_internet: no tienes internet y te equivocas en las cuentas. Si la pregunta necesita un cálculo o "
+               "información actual (noticias, resultados, precios, horarios, estrenos; el tiempo no, para eso está "
+               "tiempo) usa solo esta herramienta; otro asistente con internet contestará.")
+# The local model answers with calls and plain text (llamadas.py): it has no "respuesta" to write in or to leave empty.
+LOCAL_ANSWER = (
+    "Para actuar sobre el PC contesta solo con la acción, escrita como una llamada con los campos que use: "
+    "volumen_general(nivel=30), estado_pc(). Si pide varias cosas, una acción por línea, en orden. El panel la hace y dice "
+    "el resultado, así que no lo digas tú. Solo si además pide que le digas o le cuentes algo, escríbelo debajo de las "
+    "acciones.")
+REPLY_FIELD = re.compile(r' [^.\n]*\b[Dd]eja "respuesta" vacía[^.\n]*\.| en "respuesta"')
 
 
 # The local model answered chat with an action, or an order with only "ya lo he hecho". Examples in the exact output
 # shape; the frases are not the lab's, or the bench would measure memory instead of understanding.
 LOCAL_RULES = (
-    "Si lo que llega no es una orden para el PC (charla, una opinión, algo dicho a otra persona), \"acciones\" va vacío y "
-    "\"respuesta\" es una frase corta; nunca elijas una herramienta por parecerse. Si es una orden, hazla en \"acciones\": "
-    "decir que está hecha sin la acción no la hace.")
+    "Si lo que llega no es una orden para el PC (charla, una opinión, algo dicho a otra persona), contesta con una frase "
+    "corta y sin acciones; nunca elijas una herramienta por parecerse. Si es una orden, escribe su acción: decir que está "
+    "hecha sin la acción no la hace.")
 EXAMPLES_HEADER = "Ejemplos (orden transcrita por voz -> tu salida):\n"
 # Used when ejemplos.Examples can't pick examples for the order (no embedding model at the moment).
 LOCAL_EXAMPLES = (
     EXAMPLES_HEADER +
-    "Orden: quita un poco el volumen que está muy alto\n"
-    "{\"acciones\": [{\"herramienta\": \"volumen_general\", \"nivel\": null, \"cambio\": -10, \"silenciar\": null}], "
-    "\"respuesta\": \"\"}\n"
-    "Orden: jajaja qué bueno eso que ha dicho\n"
-    "{\"acciones\": [], \"respuesta\": \"Ja, sí.\"}\n"
-    "Orden: que ruido tan raro hace el ventilador\n"
-    "{\"acciones\": [], \"respuesta\": \"Puede ser polvo. ¿Quieres que mire la temperatura?\"}\n"
-    "Orden: corta ya eso que suena\n"
-    "{\"acciones\": [{\"herramienta\": \"musica\", \"accion\": \"pausar\"}], \"respuesta\": \"\"}")
+    "Orden: quita un poco el volumen que está muy alto\nvolumen_general(cambio=-10)\n"
+    "Orden: jajaja qué bueno eso que ha dicho\nJa, sí.\n"
+    "Orden: que ruido tan raro hace el ventilador\nPuede ser polvo. ¿Quieres que mire la temperatura?\n"
+    "Orden: corta ya eso que suena\nmusica(accion=\"pausar\")")
 
 
-# Fields each tool reads, with the enum values that make sense for it. The local model gets one schema per tool:
-# writing all ~19 fields as null was most of its output (130+ tokens, ~2.5 s, for "sube el volumen"), and with every
-# field optional it wandered into wrong ones ("que": "album" on a reminder) and could not go back for the right one.
+# Fields each tool reads, with the enum values that make sense for it: what the local model may write in each call.
 TOOL_FIELDS = {
     "volumen_general": ["nivel", "cambio", "silenciar"], "musica": [("accion", ["reproducir", "pausar", "siguiente",
                                                                                 "anterior"])],
@@ -180,7 +189,8 @@ TOOL_FIELDS = {
     "microfono": ["silenciar"], "modo_privado": ["silenciar"], "recordatorio": ["segundos", "hora", "texto"],
     "escribir_texto": ["texto"], "buscar": ["donde", "consulta"], "apagar_en": ["segundos"],
     "buenas_noches": ["segundos"], "recordar": ["texto", "tipo"], "olvidar": ["texto"], "abrir_web": ["consulta"],
-    "ventana": [("accion", WINDOW_ACTIONS), "nombre"], "en_pantalla": ["texto", "nombre"], "crear_carpeta": ["ruta"], "crear_archivo": ["ruta", "texto"],
+    "ventana": [("accion", WINDOW_ACTIONS), "nombre"], "en_pantalla": ["texto", "nombre"],
+    "mensaje": ["destinatario", "texto", "nombre"], "crear_carpeta": ["ruta"], "crear_archivo": ["ruta", "texto"],
     "abrir_ruta": ["ruta"], "listar_carpeta": ["ruta"], "mover": ["ruta", "destino"], "papelera": ["ruta"],
     "buscar_archivo": ["nombre"], "abrir_programa": ["nombre"], "salida_audio": ["dispositivo"],
     "volumen_app": ["app", "nivel", "cambio", "silenciar"], "lanzar_juego": ["juego"], "boton_panel": ["id"],
@@ -192,7 +202,12 @@ TOOL_FIELDS = {
 }
 
 
+def fields_of(tool):
+    return [f[0] if isinstance(f, tuple) else f for f in TOOL_FIELDS.get(tool, [])]
+
+
 def build_schema_local(ctx):
+    """What the local model's calls are checked against (llamadas.py): each tool with only its own fields."""
     schema = build_schema(ctx)
     action = schema["properties"]["acciones"]["items"]
     props = action["properties"]
@@ -219,7 +234,8 @@ SMALL_TALK = {"hola", "hey", "buenas", "tardes", "gracias", "muchas", "jarvis", 
 
 
 VOLUME_WORDS = re.compile(r"\b(volumen|sonido|sube|subir|subelo|subele|baja|bajar|bajalo|bajale|alto|bajo|fuerte|"
-                          r"flojo|silencia|mutea|tope|maximo|minimo)\b")
+                          r"flojo|silencia|mutea|tope|maximo|minimo|aumenta|reduce|disminuye|altavo(?:z|ces)|"
+                          r"pon(?:lo|melo) al? \d+)\b")
 SHUTDOWN_TOOLS = {"buenas_noches", "apagar_en", "confirmar_pendiente"}
 
 
@@ -233,7 +249,7 @@ def fix_order(actions, order):
     qué bueno" still came back as a volume change ~2 in 10, and "no apagues el ordenador" as a shutdown."""
     if is_small_talk(order):
         return []
-    text = reglas.norm(order or "")
+    text = reglas.numbers_to_digits(reglas.norm(order or ""))
     # Only a "no" aimed at the shutdown itself: "no apagues", "no me lo apagues", "que no se apague". Any "no" before an
     # "apag" used to count, so "si no vuelvo en una hora apaga el ordenador" cancelled the shutdown it asked for.
     if re.search(r"(?<!\bsi )\bno\s+(?:(?:me|te|se|lo|la|le|nos|los|las|quiero|que|vayas|a)\s+){0,4}apag", text):
@@ -248,10 +264,10 @@ def fix_order(actions, order):
     # volumen" set it to 50%. A volume change needs the order to speak of it, and a level needs a said number.
     if not VOLUME_WORDS.search(text):
         actions = [a for a in actions if a.get("herramienta") != "volumen_general" or a.get("silenciar") is not None]
-    if not re.search(r"\d", reglas.numbers_to_digits(text)):
+    if not re.search(r"\d", text):
         # Verbs, not "baj": "va muy bajito, súbelo" asks for more.
         down = not re.search(r"\bsub|mas alto|mas fuerte", text) and \
-            bool(re.search(r"\b(baja|bajar|bajalo|bajale|bajame|bajamelo|flojo|menos)\b|mas bajo", text))
+            bool(re.search(r"\b(baja|bajar|bajalo|bajale|bajame|bajamelo|flojo|menos|reduce|disminuye)\b|mas bajo", text))
         actions = [dict(a, nivel=None, cambio=-10 if down else 10)
                    if a.get("herramienta") == "volumen_general" and a.get("nivel") is not None else a for a in actions]
     # "mejor en 20" after a reminder in minutes came back as 20 seconds 1 time in 3; nobody means seconds unsaid.
@@ -259,6 +275,15 @@ def fix_order(actions, order):
         bare = {int(n) for n in re.findall(r"\ben (\d+)\b", text)}
         actions = [dict(a, segundos=a["segundos"] * 60)
                    if a.get("herramienta") == "recordatorio" and a.get("segundos") in bare else a for a in actions]
+    # "en tres cuartos de hora" came back as 15 minutes or 45 seconds, and "en una hora" as the clock's 18:13.
+    delays = re.findall(r"\b(?:en|dentro de) (\d+ [^\W\d]+(?: y (?:media|cuarto|\d+ [^\W\d]+))?)", text)
+    if len(delays) == 1 and reglas.seconds_in(delays[0]):
+        actions = [dict(a, segundos=reglas.seconds_in(delays[0]), hora=None)
+                   if a.get("herramienta") == "recordatorio" else a for a in actions]
+    # "escribe hola en el bloc de notas" came back with "hola" as what to achieve there, which is nothing to do.
+    if re.match(r"(?:escrib|teclea)", text):
+        actions = [dict(a, texto="escribe " + a["texto"]) if a.get("herramienta") == "en_pantalla" and a.get("texto") and
+                   reglas.numbers_to_digits(reglas.norm(a["texto"])) in text.split(" ", 1)[-1] else a for a in actions]
     return actions
 
 
@@ -287,12 +312,57 @@ def claims_done(out):
     return not out.get("acciones") and bool(CLAIMS_DONE.search(out.get("respuesta") or ""))
 
 
+def only_opens(out, order):
+    """The local model only opens something while the order asks to be told a thing: it dropped the rest or, asked in so
+    many words ("mira en Google cuándo juega el Madrid y dímelo"), makes the answer up. Claude takes the order."""
+    actions = out.get("acciones") or []
+    tools = {a.get("herramienta") for a in actions}
+    if not tools or not tools <= QUIET_TOOLS | {"en_pantalla"}:
+        return False
+    if frases.TELL_ME.search(reglas.norm(order)):
+        return not any(frases.asks_data(a.get("texto")) for a in actions)
+    return tools <= QUIET_TOOLS and frases.asks_data(order) and not out.get("respuesta")
+
+
+# An order with something to send, and not only somewhere to go.
+TELLS = re.compile(r"\b(?:di(?:le|les|selo)?\b|dig|deci|mand|envi|escrib|pregunt|avis|contest|contar|cuent|respon|pon|"
+                   r"coment|recuerd|felicit|salud|confirm|pid|mensaje)")
+
+
+def wrong_message(out, order, prompt):
+    """The local model writes to someone nobody named ("dile a mi madre que ceno en casa", to the name of one of its
+    examples), when nobody told it to ("en Discord entra en el servidor de clase", as the message «Entra al servidor») or
+    the other way round ("que me recoja a las ocho", as «Te recojo a las ocho»). A message cannot be taken back, so Claude
+    takes the order."""
+    said = reglas.norm(order or "")
+
+    def words(text):
+        return set(re.findall(r"\w+", reglas.norm(text or ""))) - {"el", "la", "los", "las", "de", "del", "al", "a"}
+
+    def text_wrong(text):
+        return not TELLS.search(said) or re.search(r"\b(?:que|si)(?: no)? me\b", said) and not re.search(r"me\b", text)
+    return any(a.get("herramienta") == "mensaje" and
+               (not (words(a.get("destinatario")) or {None}) <= words(prompt) or
+                bool(a.get("texto")) and bool(text_wrong(reglas.norm(a["texto"]))))
+               for a in out.get("acciones") or [])
+
+
+def made_up_memory(out, order):
+    """The local model remembers one of its own examples ("acuérdate de que los jueves tengo gimnasio", as "Su ciudad es
+    Granada"), and it would be taken for true from then on. What is remembered shares some word with the order."""
+    def roots(text):
+        return {w[:4] for w in re.findall(r"\w{3,}", reglas.norm(text or ""))} - {"que", "los", "las", "una", "con",
+                                                                                "del", "por", "para"}
+    return any(a.get("herramienta") == "recordar" and not roots(a.get("texto")) & roots(order)
+               for a in out.get("acciones") or [])
+
+
 def drop_empty(actions):
     """The local model sometimes tacks argument-less actions onto small talk ("hola" -> volumen_general with every
     field null, which would raise the volume by 10). An action whose tool needs data and got none is noise."""
     kept = []
     for a in actions:
-        names = [f[0] if isinstance(f, tuple) else f for f in TOOL_FIELDS.get(a.get("herramienta"), [])]
+        names = fields_of(a.get("herramienta"))
         if not names or a.get("herramienta") in EMPTY_OK or any(a.get(f) is not None for f in names):
             kept.append(a)
     return kept
@@ -307,20 +377,24 @@ def build_system(ctx, local=False, examples=None):
     """examples: the few-shot block picked for this order (ejemplos.Examples); None keeps the fixed four."""
     extra = [LOCAL_EXTRA] if local else []
     choices = _choices(ctx)
+
+    def named(field):  # Claude has them in its schema
+        return " (%s)" % " | ".join(choices[field]) if local else ""
     if choices["dispositivo"]:
-        extra.append("- salida_audio: dispositivo = por dónde sale el sonido.")
-    if choices["app"]:
-        extra.append("- volumen_app: app y uno solo de nivel, cambio (negativo para bajar: 15 o -15 si no dice "
-                     "cantidad) o silenciar.")
-    if choices["juego"]:
-        extra.append("- lanzar_juego: juego = abre un juego instalado (Steam o Epic), aunque diga solo parte del "
-                     "nombre (\"el Rocket\" = Rocket League).")
+        extra.append("- salida_audio: dispositivo%s = por dónde sale el sonido." % named("dispositivo"))
     if choices["id"]:
         listing = "; ".join("%s = %s" % (a["id"], a["label"]) for a in ctx["actions"])
         extra.append("- boton_panel: id = pulsa un botón del panel (abrir apps, atajos, capturas, bloquear, apagar...). "
                      "Botones: " + listing)
-    system = SYSTEM % "\n".join(extra)
-    return system + "\n\n" + LOCAL_RULES + "\n\n" + (examples or LOCAL_EXAMPLES) if local else system
+    # The last one: it changes with what is sounding, and the local model has to read again all that follows a change.
+    if choices["app"]:
+        extra.append("- volumen_app: app%s y uno solo de nivel, cambio (negativo para bajar: 15 o -15 si no dice "
+                     "cantidad) o silenciar." % named("app"))
+    if not local:
+        return SYSTEM % (JSON_ANSWER, "\n".join(extra))
+    system = REPLY_FIELD.sub("", SYSTEM % (LOCAL_ANSWER, "\n".join(extra)))
+    system = re.sub(r"(?m)^- (\w+):", lambda m: "- %s(%s):" % (m[1], ", ".join(fields_of(m[1]))), system)
+    return system + "\n\n" + LOCAL_RULES + "\n\n" + (examples or LOCAL_EXAMPLES)
 
 
 def event_intent(args, ctx, now):
@@ -487,6 +561,12 @@ def to_intent(name, args, ctx, now=None):
         return {"do": "private", "on": args.get("silenciar") is not False}
     if name == "ventana":
         return {"do": "window", "action": args["accion"], "name": args.get("nombre")}
+    if name == "mensaje":
+        to, text = args.get("destinatario"), args.get("texto")
+        if not to:
+            raise ValueError("mensaje sin destinatario")
+        return {"do": "screen", "goal": "manda a %s: %s" % (to, text) if text else "abre el chat de %s" % to,
+                "name": args.get("nombre") or "WhatsApp"}
     if name == "en_pantalla":
         if not args.get("texto"):
             raise ValueError("en_pantalla sin objetivo")
@@ -513,8 +593,8 @@ def to_intent(name, args, ctx, now=None):
             return {"do": "app", "app": app["app"], "level": max(0, min(100, args["nivel"]))}
         return {"do": "app", "app": app["app"], "delta": 15 if args.get("cambio") is None else args["cambio"]}
     if name == "lanzar_juego":
-        game = pick(ctx["games"], "name", args.get("juego"), "Ese juego no está en la lista.")
-        return {"do": "game", "appid": game["appid"]}
+        return reglas.open_installed(args.get("juego"), ctx) or \
+            {"do": "files", "op": "abrir_programa", "nombre": args.get("juego")}
     if name == "buenas_noches":
         # qwen picks the bedtime routine for "apaga el pc en media hora" 2 times in 3: it paused the music and said
         # goodbye. With no word about going to bed it is a plain shutdown, which asks first all the same.

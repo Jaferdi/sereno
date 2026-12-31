@@ -6,7 +6,8 @@ import json
 import os
 import time
 
-from sereno.asistente.herramientas import EXAMPLES_HEADER, TOOL_FIELDS
+from sereno.asistente import llamadas
+from sereno.asistente.herramientas import EXAMPLES_HEADER
 from sereno.asistente.memoria import _cosine
 
 POOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ejemplos.json")
@@ -18,13 +19,8 @@ def load(path):
 
 
 def _render(example):
-    # Every field of the tool, null when unused: the same shape the local schema forces on the answer.
-    actions = [dict({"herramienta": a["herramienta"]},
-                    **{(f if isinstance(f, str) else f[0]): a.get(f if isinstance(f, str) else f[0])
-                       for f in TOOL_FIELDS[a["herramienta"]]}) for a in example["acciones"]]
-    return "Orden: %s\n%s" % (example["frase"], json.dumps({"acciones": actions,
-                                                            "respuesta": example.get("respuesta", "")},
-                                                           ensure_ascii=False))
+    answer = [llamadas.write(example["acciones"]), example.get("respuesta", "")]
+    return "Orden: %s\n%s" % (example["frase"], "\n".join(filter(None, answer)))
 
 
 class Examples:
@@ -44,12 +40,16 @@ class Examples:
             self.off_until = time.time() + self.retry_after  # it is on every order's path
             return None
 
-    def block(self, text):
-        """The examples' text for the prompt, or None to keep the fixed ones (no embedding model right now)."""
+    def prepare(self):
+        """Gets the pool's vectors, once: at the wake word, so the first order does not wait for them."""
         if self.vectors is None:
             self.vectors = self._embed([e["frase"] for e in self.pool])
-            if self.vectors is None:
-                return None
+        return self.vectors is not None
+
+    def block(self, text):
+        """The examples' text for the prompt, or None to keep the fixed ones (no embedding model right now)."""
+        if not self.prepare():
+            return None
         query = self._embed([text])
         if query is None:
             return None

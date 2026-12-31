@@ -3,6 +3,7 @@ import os
 import sys
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -118,20 +119,63 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(ventanas.match_windows("whatsapp", windows, closing=True), [7])
         self.assertEqual(ventanas.match_windows("la configuración", windows, closing=True), [6])
 
+    def test_closing_an_app_whose_process_is_called_something_else(self):
+        # 90 of the 150 programs of a real PC: "cierra Paint" saw no window of Paint.
+        windows = [(1, "Sin título - Paint", "mspaint"), (2, "DaVinci Resolve - Boda", "Resolve"),
+                   (3, "League of Legends", "LeagueClientUx"), (4, "claude", "WindowsTerminal"),
+                   (5, "Paint - Wikipedia - Vivaldi", "vivaldi"), (6, "Battle.net", "explorer"),
+                   (7, "Trucos para Paint - Obsidian", "Obsidian"), (8, "Gatos - YouTube Music", "vivaldi")]
+        for name, closed in (("Paint", [1]), ("DaVinci Resolve", [2]), ("League of Legends", [3]), ("Claude", []),
+                             ("Wikipedia", []), ("YouTube Music", [8])):
+            self.assertEqual(ventanas.match_windows(name, windows, closing=True), closed, name)
+
     def test_matches_by_process_then_title(self):
         self.assertEqual(ventanas.match_windows("Chrome", self.WINDOWS), [1, 2])
         self.assertEqual(ventanas.match_windows("el Discord", self.WINDOWS), [3])
         self.assertEqual(ventanas.match_windows("Word", self.WINDOWS), [4])
         self.assertEqual(ventanas.match_windows("explorador de archivos", self.WINDOWS), [5])
+        # Someone whose folders open in another program calls that one "el explorador" too.
+        with mock.patch.object(ventanas, "folder_app", return_value="rustyfiles"):
+            other = (9, "Fotos - rustyfiles", "rustyfiles")
+            self.assertEqual(ventanas.match_windows("el explorador", [other] + self.WINDOWS), [5])
+            self.assertEqual(ventanas.match_windows("el explorador", [other]), [9])
         self.assertEqual(ventanas.match_windows("la configuración", self.WINDOWS), [6])
         self.assertEqual(ventanas.match_windows("WhatsApp", self.WINDOWS), [7])
         self.assertEqual(ventanas.match_windows("Spotify", self.WINDOWS), [])
         self.assertEqual(ventanas.match_windows("", self.WINDOWS), [])
 
+    def test_a_window_that_only_mentions_the_app_is_not_the_app(self):
+        # With this chat in front, "manda un mensaje por WhatsApp" would have been typed into Claude.
+        chat = (8, "Automatización de WhatsApp y Discord — Claude", "claude")
+        self.assertEqual(ventanas.match_windows("WhatsApp", [chat] + self.WINDOWS), [7])
+        self.assertEqual(ventanas.match_windows("WhatsApp", [chat]), [])
+        self.assertEqual(ventanas.match_windows("Discord", [chat]), [])
+        self.assertEqual(ventanas.match_windows("Claude", [chat]), [8])
+
+    def test_a_site_is_found_by_its_part_of_the_title(self):
+        windows = [(1, "(3) Gatos y WhatsApp - YouTube - Vivaldi", "vivaldi"), (2, "(2) WhatsApp - Vivaldi", "vivaldi"),
+                   (3, "Sereno - Microsoft Visual Studio", "devenv")]
+        self.assertEqual(ventanas.match_windows("YouTube", windows), [1])
+        self.assertEqual(ventanas.match_windows("WhatsApp", windows), [2])
+        self.assertEqual(ventanas.match_windows("Visual Studio", windows), [3])
+
     def test_rules(self):
         self.assertEqual(reglas.interpret("minimiza todo", {}), {"do": "window", "action": "minimizar_todo"})
         self.assertEqual(reglas.interpret("cierra Chrome", {}), {"do": "window", "action": "cerrar", "name": "chrome"})
         self.assertEqual(reglas.interpret("cierra el micro", {})["do"], "mic")
+
+    def test_the_window_in_front_needs_no_name(self):
+        shown, front = [], 7
+        with mock.patch.object(ventanas, "list_windows", return_value=[(5, "Uno", "uno"), (7, "Dos", "dos")]), \
+                mock.patch.object(ventanas, "user32", mock.Mock(GetForegroundWindow=lambda: front,
+                                                                ShowWindow=lambda *a: shown.append(a))):
+            self.assertEqual(ventanas.run("minimizar"), "Minimizo la ventana.")
+            self.assertEqual(shown, [(7, ventanas.SW["minimizar"])])
+            front = 99  # the desktop or the taskbar
+            self.assertEqual(ventanas.run("maximizar"), "No hay ninguna ventana delante.")
+            self.assertEqual(len(shown), 1)
+            with self.assertRaises(ValueError):
+                ventanas.run("cerrar")
 
     def test_brain_tool(self):
         self.assertIn("ventana", herramientas.build_schema({})["properties"]["acciones"]["items"]["properties"]
@@ -174,11 +218,41 @@ class QuickTest(unittest.TestCase):
                 if key:
                     self.assertEqual(intent[key], value)
 
+    def test_everyday_orders_the_small_model_got_wrong(self):
+        # It went back a song for "baja la música", paused for "play" and turned it up for "silencia el ordenador".
+        louder, quieter = {"do": "volume", "delta": 10}, {"do": "volume", "delta": -10}
+        play, pause = {"do": "media", "play": True}, {"do": "media", "play": False}
+        following, previous = {"do": "action", "id": "next"}, {"do": "action", "id": "prev"}
+        muted, unmuted = {"do": "mute", "on": True}, {"do": "mute", "on": False}
+        desktop = {"do": "window", "action": "minimizar_todo"}
+        cases = {
+            "baja la música": quieter, "bájame un poco la música": quieter, "baja el sonido": quieter, "más bajo": quieter,
+            "sube un poco la música": louder, "súbele al volumen": louder, "más alto": louder,
+            "sube el volumen al 50": {"do": "volume", "level": 50}, "baja la música a 20": {"do": "volume", "level": 20},
+            "bájame el volumen un 20": {"do": "volume", "delta": -20},
+            "quita el sonido": muted, "silencia el ordenador": muted, "quita el silencio": unmuted,
+            "vuelve a poner el sonido": unmuted, "pon el sonido": unmuted,
+            "play": play, "dale al play": play, "reanuda": play, "pon música": play, "continúa la música": play,
+            "sigue con la música": play, "para la canción": pause,
+            "la siguiente": following, "cambia de canción": following, "pon otra canción": following, "salta esta": following,
+            "la anterior": previous, "vuelve a la canción anterior": previous,
+            "minimiza todo": desktop, "minimiza todas las ventanas": desktop, "enséñame el escritorio": desktop,
+            "muestra el escritorio": desktop,
+            "minimiza esto": {"do": "window", "action": "minimizar"},
+            "maximiza la ventana": {"do": "window", "action": "maximizar"},
+        }
+        for text, wanted in cases.items():
+            with self.subTest(text=text):
+                intent = reglas.quick(text, self.CTX)
+                self.assertEqual({k: v for k, v in (intent or {}).items() if k != "say"}, wanted)
+
     def test_anything_else_is_left_to_the_model(self):
         for text in ["sube el bolumen un poquito", "baja el volumen y pausa la música",
                      "no apagues el ordenador todavía", "más", "se me bloquea el juego", "para",
                      "recuérdame en 10 minutos sacar la pizza", "silencia el micro de Discord", "pon el último vídeo de Ibai",
-                     "apaga el pc", "qué hora es en Tokio"]:
+                     "apaga el pc", "qué hora es en Tokio", "pon música de Queen", "baja la música y pon la luz",
+                     "otra canción de Queen", "cambia de canción en la tele", "silencia el ordenador en diez minutos",
+                     "vuelve a la anterior", "pon el sonido de la lluvia", "minimiza los riesgos", "más alto que ayer", "play Bohemian Rhapsody"]:
             with self.subTest(text=text):
                 self.assertIsNone(reglas.quick(text, self.CTX))
 

@@ -31,7 +31,7 @@ def park_screen(intent, hwnd, out):
     if not out.get("pending"):
         return out["say"], None
     pending = out["pending"]
-    rest = {"do": "screen", "goal": intent["goal"], "name": intent.get("name"), "hwnd": hwnd,
+    rest = {"do": "screen", "goal": intent["goal"], "name": intent.get("name"), "hwnd": pending.get("hwnd") or hwnd,
             "history": pending["history"], "approved": pending["step"], "site": pending.get("site"),
             "login_ok": pending.get("login_ok", False)}
     # Signing in takes longer than saying yes.

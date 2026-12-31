@@ -4,6 +4,7 @@ synthetic voices so nobody has to record anything: "abre white paper en cine" ->
 Learnt with 4 voices and tested with 2 others on 175 names of a real PC: Parakeet alone got 56% of the names right,
 Whisper small with its prompt 61%, Parakeet with this 87% (.local/sereno-stt/aprender_nombres.py)."""
 import difflib
+import functools
 import json
 import re
 import threading
@@ -28,6 +29,20 @@ JUNK = re.compile(r"(?i)prompt|documentation|docs\b|manual|help|guide|getting st
                   r"speed test|soundtrack|driver|support|python 3|node\.js |debuggable|verifier|odbc|iscsi|safe mode|"
                   r"uninstall|readme|license|command prompt|developer|powershell")
 
+# How sure find() is: the same name but for the words in FILLER, and enough to open it without asking the model.
+SAME_NAME, SURE = 0.95, 0.85
+# What is said around a program's name ("la app de Telegram") and what is left out of it ("Telegram Desktop").
+ARTICLES = set("el la los las un una de del al app aplicacion programa juego".split())
+FILLER = ARTICLES | set("microsoft windows desktop escritorio launcher software edition beta x64 x86 64 32 bit "
+                        "bits".split())
+# One spelling for what is said or written in several: "Riot Client" is listed as "Cliente de Riot", GTA 5 as GTA V.
+SAME = {"client": "cliente", "ajustes": "configuracion", "settings": "configuracion", "tienda": "store",
+        "estudio": "studio", "wasap": "whatsapp", "wasp": "whatsapp", "guasap": "whatsapp", "whatsup": "whatsapp",
+        "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "dos": "2",
+        "tres": "3", "cuatro": "4", "cinco": "5", "seis": "6", "siete": "7", "ocho": "8", "nueve": "9"}
+# What comes with a program and shares its name: only opened when that is what was said.
+EXTRA = re.compile(r"(?i)\b(tracker|overlay|updater?|actualizaci[oó]n)\b")
+
 
 def norm(text):
     text = unicodedata.normalize("NFKD", (text or "").lower())
@@ -41,6 +56,75 @@ def key(text):
 
 def worth(name):
     return len(name) <= 40 and not JUNK.search(name)
+
+
+@functools.lru_cache(maxsize=2048)
+def _words(name):
+    """The words of a name with one spelling for each: (all, without ARTICLES, without FILLER)."""
+    text = unicodedata.normalize("NFKD", re.sub("[®™©]", "", name).replace("+", " plus ").lower())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    words = [SAME.get(w, w) for w in re.findall(r"[^\W_]+", text)]
+    return words, [w for w in words if w not in ARTICLES], [w for w in words if w not in FILLER]
+
+
+def _abbreviates(said, words):
+    """"gta5", "vscode", "poe2": each word from the first gives itself or its initial, and at least two do."""
+    ends = {0}
+    for n, word in enumerate(words):
+        ends = {i + len(part) for i in ends for part in (word, word[0]) if said.startswith(part, i)}
+        if n and len(said) in ends:
+            return True
+    return False
+
+
+def _inside(said, words):
+    """How well `said` (no spaces) is a stretch of the name."""
+    name, starts = "".join(words), [0]
+    for word in words:
+        starts.append(starts[-1] + len(word))
+    if name.startswith(said) and len(said) in starts:
+        return 0.92
+    if len(said) > 2 and _abbreviates(said, words):
+        return 0.85
+    if any(name.startswith(said, i) and i + len(said) in starts for i in starts):
+        return 0.8
+    if len(said) >= 5 and name.startswith(said):
+        return 0.7
+    return 0.65 if len(said) >= 6 and said in name else 0.0
+
+
+def _likeness(said, name):
+    """0 to 1. Everything said has to be in the name (or the name whole in what was said): "Teams" and "Steam" share
+    all their letters and are not the same program."""
+    (all_said, plain, said), (all_name, _, name) = _words(said), _words(name)
+    if all_said and "".join(all_said) == "".join(all_name):
+        return 1.0
+    if not said or not name:
+        return 0.0
+    short, whole = "".join(said), "".join(name)
+    if short == whole:
+        return SAME_NAME
+    best = max(_inside("".join(plain), name), _inside("".join(all_said), all_name)) if len(short) > 1 else 0.0
+    if len(plain) > 1 and set(plain) <= set(all_name):
+        best = max(best, 0.75)
+    if len(short) == 2 and _abbreviates(short, all_name):
+        best = max(best, 0.72)
+    if len(whole) >= 4 and " %s " % " ".join(name) in " %s " % " ".join(said):
+        best = max(best, 0.7 + min(len(whole), 40) / 1000.0)  # the longest of the names said
+    if not best and len(short) >= 5 and re.findall(r"\d+", short) == re.findall(r"\d+", whole):
+        ratio = _ratio(short, whole)
+        best = 0.6 * ratio if ratio >= THRESHOLD else 0.0
+    return best
+
+
+def find(spoken, items, key=lambda x: x, least=0.0):
+    """The item whose name is what was said ("VS Code", "el lol", "gta 5"), or None. least: how sure it has to be."""
+    def rank(item):
+        name = key(item)
+        return (_likeness(spoken or "", name), not (JUNK.search(name) or EXTRA.search(name)), -len(_words(name)[2]),
+                -len(name))
+    best = max(items, key=rank, default=None)
+    return best if best is not None and rank(best)[0] > 0 and rank(best)[0] >= least else None
 
 
 def _closer(alias, other, likeness):

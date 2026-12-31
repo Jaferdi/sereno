@@ -6,6 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import aislado  # noqa: E402,F401  (sets up Sereno with a temporary data folder and config)
 from sereno.asistente import cerebro  # noqa: E402
 from sereno.windows import pantalla  # noqa: E402
 from sereno import acciones  # noqa: E402
@@ -85,8 +86,8 @@ class AsksForDataTest(unittest.TestCase):
 
 
 class ClaimedWithoutActionTest(unittest.TestCase):
-    """Bench: "aumenta la intensidad del altavoz" came back as volumen_general + "He subido el volumen", fix_order
-    dropped the action (no volume word) and the reply that was left claimed something nobody did."""
+    """An order with no volume word came back as volumen_general + "He subido el volumen", fix_order dropped the action
+    and the reply that was left claimed something nobody did."""
 
     def brain(self, local_out):
         calls = []
@@ -100,7 +101,7 @@ class ClaimedWithoutActionTest(unittest.TestCase):
     def test_action_that_fix_order_drops_leaves_a_lie_for_claude(self):
         brain, calls = self.brain({"respuesta": "He subido el volumen diez puntos.", "acciones": [
             {"herramienta": "volumen_general", "nivel": None, "cambio": 10, "silenciar": None}]})
-        brain.ask("aumenta la intensidad del altavoz", {}, "situación")
+        brain.ask("dale más caña a eso", {}, "situación")
         self.assertEqual(calls, ["local", "claude"])
 
     def test_the_same_claim_with_its_action_stays_local(self):
@@ -108,6 +109,17 @@ class ClaimedWithoutActionTest(unittest.TestCase):
             {"herramienta": "volumen_general", "nivel": None, "cambio": 10, "silenciar": None}]})
         brain.ask("sube el volumen", {}, "situación")
         self.assertEqual(calls, ["local"])
+
+    def test_a_question_to_search_for_is_not_asked_back(self):
+        for order, query, asked in (
+                ("Busca en Google cómo quitar manchas de aceite", "quitar manchas de aceite", ["local"]),
+                ("¿Puedes buscar recetas de migas?", "recetas de migas", ["local"]),
+                ("Busca cómo quitar manchas y dime cuál es el mejor", "quitar manchas", ["local", "claude"]),
+                ("Busca el cine y dime qué horario hay", "cine", ["local", "claude"]),
+                ("Busca el cine y dime cuántas salas tiene", "cine", ["local", "claude"])):
+            brain, calls = self.brain({"respuesta": "", "acciones": [{"herramienta": "buscar", "consulta": query}]})
+            brain.ask(order, {}, "situación")
+            self.assertEqual(calls, asked, order)
 
 
 class VolumeCheckTest(unittest.TestCase):
@@ -148,7 +160,7 @@ class GroundedAnswerTest(unittest.TestCase):
             def read(self):
                 return "Cine - Helium", [{"role": "texto", "name": n} for n in names]
 
-            def act(self, element, step):
+            def act(self, element, step, more=False):
                 pass
 
         decide = lambda system, schema, prompt: {"falta": "", "pasos": [], "frase": frase}  # noqa: E731

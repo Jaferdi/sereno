@@ -123,11 +123,13 @@ class Vad:
 class Early:
     """Idea from Freefall (audio/early.py): Whisper starts in the pause at the end of the order. The listener closes it
     after ~0.7 s of silence (escucha.ORDER_PAUSE_CHUNKS) and the early transcription is already done by then.
-    Talking again after the pause, even softly, drops the early text and the whole order is transcribed as before."""
-    PAUSE_CHUNKS = 3
+    Talking again after the pause, even softly, drops the early text and the whole order is transcribed as before.
+    on_text(text): the text as soon as it is ready, for the model to start on it (cerebro.think_ahead)."""
+    PAUSE_CHUNKS = 2  # with 3 every order was 0.1 s later, and a breath that starts it too soon only drops the text
 
-    def __init__(self, transcribe, room_db=-60.0):
+    def __init__(self, transcribe, room_db=-60.0, on_text=lambda text: None):
         self.transcribe, self.room, self.heard, self.quiet, self.job = transcribe, room_db, False, 0, None
+        self.on_text = on_text
 
     def feed(self, chunk, audio):
         """`audio` returns the order so far; it is only copied when Whisper starts."""
@@ -159,10 +161,12 @@ class Early:
     def _run(self, job):
         try:
             job["text"] = self.transcribe(job["pcm"])
+            if job["valid"] and job["text"]:
+                self.on_text(job["text"])
         except Exception:
             job["text"] = ""
         finally:
-            job["done"].set()
+            job["done"].set()  # after on_text(): the order cannot be carried out there and in the pause at once
 
     def ready(self):
         """The early text if it is done and still covers everything said, without waiting; else None."""

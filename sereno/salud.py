@@ -1,11 +1,13 @@
-"""Health of the background services (mail, game watcher, notifications): what is failing right now, for the panel.
+"""Health of the background services (mail, game watcher, notifications, local model): what is failing right now, for
+the panel.
 
 A watcher that starts failing records it here instead of leaving the error only as a line in voz.log: the panel
 shows it, and Jarvis says it once when the failure repeats, so the user does not find out only when an order fails."""
 import threading
 import time
 
-NAMES = {"mail": "el correo", "games": "la vigilancia de juegos", "notifications": "las notificaciones"}
+NAMES = {"mail": "el correo", "games": "la vigilancia de juegos", "notifications": "las notificaciones",
+         "model": "el modelo local"}
 
 
 class Health:

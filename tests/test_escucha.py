@@ -101,11 +101,115 @@ class OrderTextTest(unittest.TestCase):
     def test_wake_spellings(self):
         match = escucha.wake_pattern("jarvis").search
         for word in ("Jarvis", "jarvis", "Yarvis", "Harvis", "Charvis", "Jarbis", "Jervis", "Járvis", "Harvies", "Jarvies", "Carvis", "Karvis",
-                     "Harvey", "Harveys", "Arvis", "Sarvis", "Farvis"):  # Parakeet's spellings
+                     "Harvey", "Harveys", "Arvis", "Sarvis", "Farvis", "Hazarvis", "Jatarvis", "Hafarby", "Tarby's",
+                     "Tarbiz", "Farbees"):  # Parakeet's spellings
             self.assertTrue(match("oye %s pon" % word), word)
-        for text in ("la", "Travis", "Davis", "harvest", "jardín", "chaval", "cervezas", "carbón", "Kevin"):
+        # "Javi" is what people call the user: only with the final "s" may it be a "Jarvis" that lost its "r".
+        self.assertTrue(match("oye Javis pon"))
+        for text in ("la", "Travis", "Davis", "harvest", "jardín", "chaval", "cervezas", "carbón", "Kevin", "Javi",
+                     "Javier", "derbi", "derby", "servicio", "nervios"):
             self.assertFalse(match(text), text)
         self.assertTrue(escucha.wake_pattern("viernes").search("Viernes, pon música"))
+
+    def test_jarvis_still_counts_with_another_word_in_the_settings(self):
+        # The word in Ajustes does not change the detector, which keeps waiting for "oye Jarvis".
+        self.assertTrue(escucha.wake_pattern("viernes").search("Oye, Harvis."))
+
+
+class WakeCheckTest(unittest.TestCase):
+    """The detector scores "oye, ya has visto" like "oye Jarvis", so Parakeet has to hear the wake word too. Until then
+    nothing happens: no chime, no listening, no reply cut short."""
+
+    WAKE = b"J" * microfono.CHUNK
+
+    def run_listener(self, looks, chunks, listening=False, vad=None):
+        """looks: what Parakeet writes each time, the last one repeated for the order."""
+        calls, heard = {"wake": [], "command": [], "idle": [], "reject": []}, []
+
+        def transcribe(pcm):
+            heard.append(pcm)
+            return looks[min(len(heard), len(looks)) - 1]
+
+        listener = escucha.Listener(calls["wake"].append, calls["command"].append, calls["idle"].append,
+                                   transcribe=transcribe, on_reject=calls["reject"].append, vad=vad)
+        if listening:
+            listener.listen_now(delay=60, timeout=6, followup=True)
+        run_loop(listener, chunks)
+        return calls, heard, listener
+
+    def test_a_false_alarm_does_nothing(self):
+        calls, _, _ = self.run_listener(["Oye, ya has visto eso."], [self.WAKE] + [LOUD] * 5 + [QUIET] * 10)
+        self.assertEqual(calls, {"wake": [], "command": [], "idle": [], "reject": ["Oye, ya has visto eso."]})
+
+    def test_a_false_alarm_does_not_cut_a_reply_being_spoken(self):
+        calls, _, listener = self.run_listener(["Oye, ya avisas."], [self.WAKE] + [LOUD] * 5, listening=True)
+        self.assertEqual(calls["wake"], [])
+        self.assertIsNotNone(listener.armed)  # the turn after the reply still opens
+
+    def test_a_word_cut_short_gets_a_second_look(self):
+        calls, _, listener = self.run_listener(["Oye, ya.", "Oye, Jarvis.", "Jarvis, pon música."],
+                                               [self.WAKE] + [LOUD] * 5 + [QUIET] * 10)
+        self.assertEqual((calls["wake"], calls["command"], calls["reject"]), ([False], [["pon música."]], []))
+        # What was said while waiting for that look is part of the order.
+        self.assertTrue(b"".join(listener.audio).startswith(self.WAKE + LOUD * 3))
+
+    def test_a_longer_stretch_is_the_last_resort(self):
+        # One second first: with more of a video before it, Parakeet writes the video and drops the "oye Jarvis".
+        calls, heard, _ = self.run_listener(["Oyejar misericordia.", "Oyejar mis pon.", "Oye, Harvis, pon."],
+                                            [LOUD] * 50 + [self.WAKE] + [LOUD] * 5 + [QUIET] * 10)
+        self.assertEqual([len(pcm) / microfono.CHUNK for pcm in heard[:3]], [10, 13, 23])
+        self.assertEqual((calls["wake"], calls["reject"]), ([False], []))
+
+    def test_calling_again_right_after_a_refusal_always_works(self):
+        # Whatever Parakeet makes of someone's "Jarvis", they are never left without an answer.
+        for ago, woken in ((1, False), (3, True), (10, False)):
+            woke = []
+            listener = escucha.Listener(woke.append, lambda t: None, lambda f: None,
+                                        transcribe=lambda pcm: "Oye, Star B.")
+            run_loop(listener, [self.WAKE] + [LOUD] * 5)
+            self.assertEqual(woke, [])
+            listener.refused -= ago
+            run_loop(listener, [self.WAKE] + [LOUD] * 5)
+            self.assertEqual(bool(woke), woken, ago)  # sooner than a person could, it is the same talk going on
+
+    def test_the_second_look_does_not_turn_the_same_talk_into_insisting(self):
+        now = [1000.0]
+        woke = []
+        listener = escucha.Listener(woke.append, lambda t: None, lambda f: None, transcribe=lambda pcm: "Oye, ya.")
+        listener.refused = now[0] - 1.4
+        mic = FakeMic([self.WAKE] + [LOUD] * 5)
+        reads = iter(range(6))
+        listener.enabled = lambda: next(reads, None) is not None
+
+        def read(chunk=mic.read):
+            now[0] += 0.1
+            return chunk()
+        mic.read = read
+        with mock.patch.object(escucha.time, "time", lambda: now[0]):
+            listener._loop(FakeDetector(), mic)
+        self.assertEqual(woke, [])
+
+    def test_a_noise_twice_in_a_row_is_not_insisting(self):
+        calls, _, _ = self.run_listener([""], ([self.WAKE] + [LOUD] * 5) * 2, vad=FakeVad())
+        self.assertEqual((calls["wake"], len(calls["reject"])), ([], 2))
+
+    def test_a_voice_with_nothing_transcribed_is_trusted(self):
+        # Parakeet is still loading, or downloading the first time.
+        for vad in (None, FakeVad()):
+            calls, _, _ = self.run_listener([""], [self.WAKE] + [b"VOICE1"] * 5 + [QUIET] * 10, vad=vad)
+            self.assertEqual((calls["wake"], calls["reject"]), ([False], []))
+
+    def test_a_noise_without_words_is_dropped(self):
+        # 41 on 22-12: each one chimed and got a Claude process ready.
+        calls, _, _ = self.run_listener([""], [self.WAKE] + [LOUD] * 5 + [QUIET] * 10, vad=FakeVad())
+        self.assertEqual((calls["wake"], calls["idle"], len(calls["reject"])), ([], [], 1))
+
+    def test_cancelling_drops_a_look_still_to_come(self):
+        looks = []
+        listener = escucha.Listener(lambda f: None, lambda t: None, lambda f: None,
+                                   transcribe=lambda pcm: looks.append(pcm) or listener.cancel() or "Oye, ya.")
+        run_loop(listener, [self.WAKE] + [LOUD] * 5)
+        self.assertEqual(len(looks), 1)
 
 
 class TrailingWakeTest(unittest.TestCase):
@@ -156,7 +260,7 @@ class OrderLoopTest(unittest.TestCase):
         # The pause is shorter than ORDER_PAUSE_CHUNKS: "abre el navegador, ... y busca Dune 3" is one order.
         heard = []
         listener = escucha.Listener(lambda f: None, lambda t: None, lambda f: None,
-                                   transcribe=lambda pcm: heard.append(pcm) or "x")
+                                   transcribe=lambda pcm: heard.append(pcm) or "Jarvis, x")
         chunks = [b"J" * microfono.CHUNK] + [LOUD] * 3 + [QUIET] * 4 + [LOUD] * 3 + [QUIET] * 10
         run_loop(listener, chunks)
         self.assertGreaterEqual(len(heard[-1]), microfono.CHUNK * 10)  # both stretches in what was transcribed

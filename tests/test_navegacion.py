@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import aislado  # noqa: E402,F401  (sets up Sereno with a temporary data folder and config)
 from sereno.asistente import reglas  # noqa: E402
 from sereno.asistente import cerebro  # noqa: E402
 from sereno.voz import escucha  # noqa: E402

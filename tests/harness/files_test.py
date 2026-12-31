@@ -3,7 +3,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 import sys, os, time
 sys.path.insert(0, ROOT)
 from sereno.windows import archivos as A
-from sereno.asistente import reglas
+from sereno.asistente import nombres
 from sereno.asistente import cerebro
 opened = []
 os.startfile = lambda p: opened.append(os.path.basename(p))
@@ -22,10 +22,10 @@ print(A.move("Escritorio/JarvisPrueba/lista compra.txt", "Escritorio/JarvisPrueb
 print(A.find("lista compra"))
 print(A.open_path("Escritorio/JarvisPrueba"))
 print(bad(A.recycle, "Escritorio"))
-print(A.open_program("calculadora", reglas.best_match), "|", A.open_program("bloc de notas", reglas.best_match), opened)
+print(A.open_program("calculadora", nombres.find), "|", A.open_program("bloc de notas", nombres.find), opened)
 print("--- Haiku de verdad")
 def run(i):
-    return A.run(i["op"], i, reglas.best_match) if i.get("do") == "files" else "ok"
+    return A.run(i["op"], i, nombres.find) if i.get("do") == "files" else "ok"
 def park(i): return "TOKEN" if i.get("op") == "papelera" else None
 logs = []
 b = cerebro.Brain("claude-haiku-5-5", run, park, lambda: "confirmado", logs.append, ROOT + r"\data\claude-cwd")
