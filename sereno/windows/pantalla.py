@@ -322,6 +322,9 @@ def run(goal, decide, backend, history=None, approved=None, max_steps=MAX_STEPS,
             if step["accion"] == "pulsar" and PAY.search(norm(element["name"])):
                 return end("pay", handoff(decide, title, elements))
             danger = risk(step, element, elements)
+            if not danger and getattr(backend, "console", False) is True and (
+                    step["accion"] == "escribir" or step["accion"] == "tecla" and step.get("texto") in ("enter", "espacio")):
+                danger = "Es una consola: voy a %s. ¿Lo hago?" % text
             question = danger or (FRONT_SAY if background and needs_front(step, element) else None)
             if question:
                 return wait(question, "risk" if danger else "front", step)

@@ -65,6 +65,15 @@ def pc_status(intent):
 
 @action("type")
 def type_text(intent):
+    """Into a console it asks first: there, what is typed runs. "confirmed": the user has seen the text and said yes;
+    "hwnd": the console it was for, which a yes given on the panel leaves behind the browser."""
+    if not intent.get("confirmed"):
+        console = ventanas.console_in_front()
+        if console:
+            return {"say": "Eso va a una consola: voy a escribir «%s». ¿Lo hago?" % intent["text"].strip(),
+                    "confirm": confirmar.park(dict(intent, confirmed=True, hwnd=console))}
+    if intent.get("hwnd") and not ventanas.to_front(intent["hwnd"]):
+        return "No he podido volver a la consola; no he escrito nada."
     teclado.type_text(intent["text"])
 
 

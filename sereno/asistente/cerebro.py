@@ -19,7 +19,8 @@ from sereno.asistente.flujo import Ahead, CallStream, ReplyStream
 from sereno.asistente.frases import asks_data, is_question, is_yes
 from sereno.asistente.herramientas import (CLAIMS_DONE, FILE_TOOLS, LOOKS_UP, QUIET_TOOLS, SPOKEN_TOOLS, build_schema,
     Missing, build_schema_local, build_system, drop_empty, fix_order, local_fields, made_up_memory,
-    needs_internet, claims_done, only_opens, to_intent, wrong_message)
+    needs_internet, claims_done, only_opens, to_intent, wrong_message,
+    ASKS_ALREADY, describe_held, held_by_web)
 from sereno.asistente.llm import LLM_URL, _claude_exe, _post, llm_text, loaded_models, models_api
 
 
@@ -47,6 +48,7 @@ class Brain:
         self.run_intent, self.park, self.confirm_pending, self.log = run_intent, park, confirm_pending, log
         self.lock = threading.Lock()
         self.history, self.last, self.order, self.forgot = [], 0.0, "", False
+        self.held = None  # (actions, ctx, order) waiting for one yes, because Claude had read the web
         # What for -> ((system, schema), a Claude already started that only waits for its message, since when).
         self.pre, self.pre_lock = {}, threading.Lock()
         self.spent, self.spent_lock = ["", 0], threading.Lock()  # [day, tokens], so the log shows what Jarvis spends
@@ -107,11 +109,16 @@ class Brain:
         """Claude's structured answer. stream: a flujo.ReplyStream fed with the answer's JSON as Claude writes it."""
         proc = self._take(system, schema, web)
         msg = {"type": "user", "message": {"role": "user", "content": prompt}}
-        data, block, tail = None, None, []
+        data, block, tail, read_web = None, None, [], False
         for item in self._exchange(proc, json.dumps(msg, ensure_ascii=False) + "\n"):
             tail = (tail + [item])[-3:]
             if not isinstance(item, dict):
                 continue
+            if item.get("type") == "assistant":
+                # Its only tools are WebSearch and WebFetch, besides the one that carries the answer.
+                read_web = read_web or any(
+                    c.get("type") in ("tool_use", "server_tool_use") and c.get("name") != "StructuredOutput"
+                    for c in (item.get("message") or {}).get("content") or [] if isinstance(c, dict))
             if item.get("type") == "result":
                 data = item
             elif item.get("type") == "stream_event" and stream is not None:
@@ -122,7 +129,7 @@ class Brain:
             raise RuntimeError("%s: %s" % (data.get("subtype"), str(data.get("result"))[:300]))
         if stream is not None:
             stream.finish()
-        return data
+        return dict(data, web=read_web)
 
     def _exchange(self, proc, line):
         """Sends one message and yields Claude's output lines as they arrive (parsed JSON, or the raw text), within the
@@ -454,14 +461,22 @@ class Brain:
             traza.TRACE.add("decision", "%s %.1f s: %s" % (provider, thought - started, traza.tools_text(fixed) or "sin acciones"),
                             who=provider, seconds=round(thought - started, 1))
             pending, spoken, done, failures = {}, [], [], []
-            for args in out.get("acciones") or []:
+            actions, held = out.get("acciones") or [], []
+            if data.get("web") and any(held_by_web(a) for a in actions):
+                held = [a for a in actions if held_by_web(a) or a.get("herramienta") in ASKS_ALREADY]
+                actions = [a for a in actions if a not in held]
+            for args in actions:
                 name = args.get("herramienta")
+                asked = pending.get("token")
                 result, failed = self._run_tool(name, args, ctx, pending)
                 failures.append(failed)
-                if failed or name in SPOKEN_TOOLS:
+                # A question must be heard, even when the reply has words of its own.
+                if failed or name in SPOKEN_TOOLS or pending.get("token") != asked:
                     spoken.append(result)
                 elif result:
                     done.append(result)
+            if held:
+                spoken.append(self._hold(held, ctx, pending))
             names = [a.get("herramienta") for a in out.get("acciones") or []]
             # When the panel speaks real data (PC stats, folder contents) the model's own text can only be a guess.
             lead = "" if any(failures) or SPOKEN_TOOLS.intersection(names) else out.get("respuesta", "").strip()
@@ -491,7 +506,41 @@ class Brain:
                 result["spoken"] = self.said
             return result
 
-    def _run_tool(self, name, args, ctx, pending):
+    def _hold(self, actions, ctx, pending):
+        """Parks them all behind one yes and returns the question, which names each one."""
+        self.held = (actions, ctx, self.order)
+        pending["token"] = self.park({"do": "held", "what": "; ".join(describe_held(a) for a in actions)})
+        self.log("claude: ha usado internet, espero un sí para %s" % [a.get("herramienta") for a in actions])
+        return "He mirado en internet, así que antes pregunto. Voy a: %s. ¿Lo hago?" % \
+            "; ".join(describe_held(a) for a in actions)
+
+    def run_held(self):
+        """The user said yes to what _hold() named. Returns {"reply", "ok", "confirm"?}. No lock: the yes can come
+        from inside ask() (confirmar_pendiente)."""
+        if not self.held:
+            return {"reply": "No hay nada pendiente de confirmar.", "ok": False}
+        (actions, ctx, order), self.held = self.held, None
+        current, self.order = self.order, order
+        replies, pending = [], {}
+        try:
+            for done, args in enumerate(actions, 1):
+                reply, _ = self._run_tool(args.get("herramienta"), args, ctx, pending, approved=True)
+                replies.append(reply)
+                if pending.get("token") and done < len(actions):
+                    # Only one thing can wait for a yes: going on would drop this question.
+                    replies.append("Lo que quedaba no lo he hecho; pídemelo después.")
+                    break
+        finally:
+            self.order = current
+        out = {"reply": " ".join(r for r in replies if r) or "Hecho.", "ok": True}
+        if pending.get("token"):
+            out["confirm"] = pending["token"]
+        if pending.get("cancel"):
+            out["cancel"] = pending["cancel"]
+        return out
+
+    def _run_tool(self, name, args, ctx, pending, approved=False):
+        """approved: the user has already said yes to this very action."""
         try:
             if name == "confirmar_pendiente":
                 # "No apagues el ordenador" sometimes comes back as a confirmation; with a shutdown pending that
@@ -511,7 +560,7 @@ class Brain:
                     return "No tengo memoria activada.", True
                 if name == "recordar":
                     # Small local models sometimes "remember" while answering a question, even facts just forgotten.
-                    if is_question(self.order):
+                    if is_question(self.order) and not approved:
                         self.log("memoria: ignoro recordar en una pregunta")
                         return "", False
                     self.memory.save(args.get("texto"), args.get("tipo") or "hecho")
@@ -527,7 +576,9 @@ class Brain:
             for intent in intents if isinstance(intents, list) else [intents]:
                 if intent.get("do") == "goodnight" and intent.get("shutdown"):
                     pending["cancel"] = "cancelshutdown"
-                token = self.park(intent)
+                if approved and intent.get("do") == "type":
+                    intent = dict(intent, confirmed=True)
+                token = None if approved else self.park(intent)
                 if token:
                     pending["token"] = token
                     if intent.get("do") == "goodnight":

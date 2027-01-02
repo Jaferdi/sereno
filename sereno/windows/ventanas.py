@@ -267,6 +267,29 @@ def bring_front(hwnd):
     user32.SetForegroundWindow(hwnd)
 
 
+# Classic console, Windows Terminal, and the window classes of other terminals: what is typed there runs.
+CONSOLES = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "mintty", "org.wezfurlong.wezterm")
+
+
+def is_console(hwnd):
+    name = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, name, 256)
+    return name.value in CONSOLES
+
+
+def console_in_front():
+    """The console that has the keyboard, or None."""
+    hwnd = user32.GetForegroundWindow()
+    return hwnd if hwnd and is_console(hwnd) else None
+
+
+def to_front(hwnd):
+    """bring_front(), saying whether the window got there."""
+    bring_front(hwnd)
+    time.sleep(0.15)
+    return user32.GetForegroundWindow() == hwnd
+
+
 def act(action, name, program=None):
     """action: cerrar | minimizar | maximizar | restaurar | enfocar. name: None for the window in front. program: the
     installed one that `name` stands for ("el lol"). Returns how many windows it touched."""

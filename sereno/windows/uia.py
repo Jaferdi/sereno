@@ -28,6 +28,10 @@ class UIABackend:
     """Reads and acts on one top-level window through UI Automation (comtypes), and on those its steps open."""
     web = False  # the window has web content, as of the last read
 
+    @property
+    def console(self):
+        return ventanas.is_console(self.hwnd)
+
     def __init__(self, hwnd, type_text, background=False):
         """background: while gaming, never put the window in front; fields are filled through UI Automation."""
         import comtypes

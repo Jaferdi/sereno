@@ -100,5 +100,12 @@ def registered():
     return set(_REGISTRY)
 
 
+@action("held", confirm=True)
+def held(intent):
+    """What Claude asked for after reading the web: all of it waits for one yes (asistente/cerebro.py)."""
+    from sereno import app  # late: app imports this package
+    return app.BRAIN.run_held()
+
+
 # The handlers register themselves when imported. Last, so @action exists when they import this package.
 from sereno.acciones import en_pantalla, info, multimedia, sistema, sonido, web  # noqa: E402,F401
