@@ -30,6 +30,9 @@ WAKE_LOOKS = {0: (10,), 3: (10, 20)}
 # Sooner than anyone can notice and say it again, it is the same talk going on.
 INSIST_SECS = (1.5, 6)
 
+# Between orders, how often it looks for another microphone to use (100 ms chunks): 0.4 ms each time.
+MIC_CHECK_CHUNKS = 20
+
 NO_VOICE = "(Silero no oye a nadie hablando)"
 
 # How the recognizer may spell "Jarvis" in Spanish: Jarvis, Yarvis, Harvis, Charvis, Carvis, Jarbis, Jervis...
@@ -147,8 +150,7 @@ class Listener:
                 # after.
                 mic = microfono.Microphone(index, buffers=20)
                 self.status = "escuchando (%s)" % name
-                self._loop(detector, mic)
-                self.status = "apagado"
+                self._loop(detector, mic, name)
             except Exception as exc:
                 self.status = "error: %s" % exc
                 time.sleep(3)
@@ -166,8 +168,9 @@ class Listener:
         self.early = transcripcion.Early(self.transcribe, self.room_db, lambda text: self.on_early(
             self._strip_wake(text))) if self.transcribe else None
 
-    def _loop(self, detector, mic):
-        fed = 0
+    def _loop(self, detector, mic, name=None):
+        """Until it is switched off or, between orders, `name` is no longer the microphone to use."""
+        fed = waiting = 0
         recent = collections.deque()  # (byte offset, chunk) for the last few seconds
         ordering, cmd_until, voiced, paused, spoke = False, 0.0, 0, 0, False
         fired = None  # chunks since the detector fired, until Parakeet settles whether it was the wake word
@@ -195,6 +198,12 @@ class Listener:
                         replay, self.replay = self.replay + data, b""
                         self._heard(replay)
                     continue
+                # Unplugged to free its port and plugged in again, the good one came back to a Jarvis listening to a
+                # headset that was off, until he was restarted.
+                waiting += 1
+                if name and fired is None and waiting % MIC_CHECK_CHUNKS == 0 \
+                        and microfono.pick_microphone(self.mic())[1] != name:
+                    return
                 # While a reply is being spoken (armed, not yet due) the wake word still counts: it cuts Jarvis off.
                 if not self.wake_enabled():
                     continue

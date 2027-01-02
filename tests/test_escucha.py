@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import wave
@@ -299,6 +300,67 @@ class DetectorRetryTest(unittest.TestCase):
         with mock.patch.object(escucha, "DETECTOR_RETRY", 0.01, create=True):
             escucha.Listener(lambda f: None, lambda t: None, lambda f: None, enabled=lambda: False, detector=make)
             self.assertTrue(loaded.wait(2))
+
+
+class OtherMicrophoneTest(unittest.TestCase):
+    """The microphone was picked only when opening one. With the good one plugged in later, he went on listening to a
+    headset that was off."""
+
+    HEADSET, FIFINE = "Microphone (2- HyperX Cloud Sti", "Microphone (fifine Microphone)"
+
+    def listen(self, before, after, wanted=lambda: None):
+        """Someone who only the fifine hears calls him, with the microphones going from `before` to `after` once he
+        listens. Returns the microphones he opened and whether he heard it."""
+        now, opened, read, woke, done = [before], [], [], threading.Event(), threading.Event()
+
+        class Mic:
+            def __init__(self, index, buffers):
+                self.name = now[0][index]
+                opened.append(self.name)
+
+            def read(self):
+                now[0] = after
+                read.append(1)
+                if len(read) == 200:
+                    done.set()
+                return (b"J" if self.name == OtherMicrophoneTest.FIFINE else b"\0") * microfono.CHUNK
+
+            def close(self):
+                pass
+
+        with mock.patch.object(microfono, "Microphone", Mic), \
+                mock.patch.object(microfono, "microphones", lambda: list(enumerate(now[0]))):
+            listener = escucha.Listener(lambda followup: woke.set(), lambda t: None, lambda f: None, mic=wanted,
+                                        enabled=lambda: not done.is_set(), detector=FakeDetector)
+            self.assertTrue(done.wait(5))
+            while listener.status != "apagado":
+                time.sleep(0.01)
+        return opened, woke.is_set()
+
+    def test_a_better_one_plugged_in_later_is_used(self):
+        self.assertEqual(self.listen([self.HEADSET], [self.FIFINE, self.HEADSET]), ([self.HEADSET, self.FIFINE], True))
+
+    def test_another_one_chosen_in_the_settings_is_used(self):
+        both, chosen = [self.FIFINE, self.HEADSET], iter(["hyperx"])
+        self.assertEqual(self.listen(both, both, wanted=lambda: next(chosen, "fifine")),
+                         ([self.HEADSET, self.FIFINE], True))
+
+    def test_the_one_in_use_stays_when_others_come(self):
+        with mock.patch.object(FakeDetector, "heard", lambda self, pcm: False):
+            self.assertEqual(self.listen([self.FIFINE], [self.HEADSET, self.FIFINE]), ([self.FIFINE], False))
+
+    def test_neither_a_call_nor_its_order_is_cut(self):
+        """The call is understood at the second look, with the first check for another microphone in between."""
+        got = []
+        listener = escucha.Listener(
+            lambda f: None, got.append, lambda f: None, detector=FakeDetector, enabled=lambda: False,
+            transcribe=lambda pcm: "Jarvis, abre Steam" if len(pcm) > 10 * microfono.CHUNK else "")
+        chunks = [QUIET] * (escucha.MIC_CHECK_CHUNKS - 2) + [b"J" * microfono.CHUNK] + [LOUD] * 40 + [QUIET] * 10
+        reads = iter(range(len(chunks)))
+        listener.enabled = lambda: next(reads, None) is not None
+        with mock.patch.object(microfono, "microphones", lambda: [(0, self.FIFINE), (1, self.HEADSET)]):
+            listener._loop(FakeDetector(), FakeMic(chunks), self.HEADSET)
+        self.assertEqual(got, [["abre Steam"]])
 
 
 class BundledModelTest(unittest.TestCase):
